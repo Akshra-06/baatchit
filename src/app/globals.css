@@ -1,26 +1,124 @@
 @import "tailwindcss";
 
+@theme {
+  --color-ivory: #F5F0E8;
+  --color-ivory-warm: #FAF7F2;
+  --color-ivory-light: #FDFCFA;
+  --color-charcoal: #1A1A1A;
+  --color-charcoal-soft: #2D2D2D;
+  --color-charcoal-muted: #4A4A4A;
+  --color-terracotta: #C47D68;
+  --color-terracotta-deep: #B06B55;
+  --color-terracotta-light: #E8C4B8;
+  --color-sage: #8B9E82;
+  --color-sage-light: #D4DDD0;
+  --color-stone: #D8D2C8;
+  --color-stone-light: #E8E4DC;
+  --color-text-secondary: #6B6B6B;
+  --color-text-muted: #999999;
+
+  --font-display: var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-serif), Georgia, "Times New Roman", serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-devanagari: var(--font-devanagari), ui-sans-serif, sans-serif;
+  --font-tamil: var(--font-tamil), ui-sans-serif, sans-serif;
+  --font-gujarati: var(--font-gujarati), ui-sans-serif, sans-serif;
+  --font-bengali: var(--font-bengali), ui-sans-serif, sans-serif;
+  --font-kannada: var(--font-kannada), ui-sans-serif, sans-serif;
+  --font-gurmukhi: var(--font-gurmukhi), ui-sans-serif, sans-serif;
+}
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --bg-primary: #F5F0E8;
+  --text-primary: #1A1A1A;
+  --text-secondary: #6B6B6B;
+  --accent-terracotta: #C47D68;
+  --accent-sage: #8B9E82;
+  --border-stone: #D8D2C8;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-smooth: cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+/* Base Reset */
+* {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  background-color: #F5F0E8;
+  color: #1A1A1A;
+  overflow-x: hidden;
+  letter-spacing: -0.011em;
+  line-height: 1.6;
+}
+
+/* Typography */
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: -0.03em;
+  line-height: 1.08;
+}
+
+.font-serif {
+  font-family: var(--font-serif), Georgia, serif;
+  letter-spacing: -0.015em;
+}
+
+.font-devanagari { font-family: var(--font-devanagari), ui-sans-serif, sans-serif; }
+.font-tamil { font-family: var(--font-tamil), ui-sans-serif, sans-serif; }
+.font-gujarati { font-family: var(--font-gujarati), ui-sans-serif, sans-serif; }
+.font-bengali { font-family: var(--font-bengali), ui-sans-serif, sans-serif; }
+.font-kannada { font-family: var(--font-kannada), ui-sans-serif, sans-serif; }
+.font-gurmukhi { font-family: var(--font-gurmukhi), ui-sans-serif, sans-serif; }
+
+/* Image masks — organic blob shapes */
+.mask-blob-1 {
+  clip-path: ellipse(48% 46% at 52% 50%);
+}
+
+.mask-blob-2 {
+  clip-path: ellipse(46% 48% at 48% 52%);
+}
+
+.mask-blob-organic {
+  border-radius: 60% 40% 55% 45% / 55% 45% 60% 40%;
+}
+
+/* Smooth image reveal */
+.img-reveal {
+  clip-path: inset(0 0 0 0);
+  transition: clip-path 1.2s var(--ease-out-expo);
+}
+
+.img-reveal[data-hidden="true"] {
+  clip-path: inset(0 100% 0 0);
+}
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #D8D2C8; border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: #C47D68; }
+
+/* Selection */
+::selection {
+  background-color: #C47D68;
+  color: #FDFCFA;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Smooth page-level scroll */
+html {
+  scroll-behavior: smooth;
 }
