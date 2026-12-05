@@ -4,7 +4,45 @@
 // ============================================================
 
 import { supabase, isSupabaseConfigured } from "@/lib/supabase/client";
+import type { Database } from "@/types/database";
 import type { UserProfile } from "@/types";
+
+interface JoinedProfileRow {
+  id: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  bio: string | null;
+  preferred_language: string;
+  region: string | null;
+  state: string | null;
+  is_onboarded: boolean;
+  created_at: string;
+  user_languages: { language: string; proficiency: string; is_preferred: boolean }[] | null;
+  user_interests: { interest: string }[] | null;
+}
+
+function mapJoinedProfile(p: JoinedProfileRow): UserProfile {
+  const langs = p.user_languages || [];
+  const spoken = langs.filter((l) => l.proficiency !== "understood").map((l) => l.language);
+  const understoodOnly = langs.filter((l) => l.proficiency === "understood").map((l) => l.language);
+  const interests = (p.user_interests || []).map((i) => i.interest);
+  return {
+    id: p.id,
+    displayName: p.display_name || "Baatchit Member",
+    bio: p.bio || "",
+    avatarUrl: p.avatar_url || undefined,
+    region: p.region || undefined,
+    state: p.state || undefined,
+    languagesSpoken: spoken,
+    languagesUnderstood: understoodOnly.length > 0 ? understoodOnly : spoken,
+    preferredLanguage: p.preferred_language || "hi",
+    interests,
+    conversationMode: "text",
+    conversationMood: "casual",
+    joinedAt: p.created_at,
+    isOnboarded: p.is_onboarded,
+  };
+}
 
 export const profileService = {
   /** Fetch a user's profile with their languages and interests */
@@ -36,7 +74,13 @@ export const profileService = {
         .select("interest")
         .eq("user_id", userId);
 
-      const spoken = (languages || []).map((l) => l.language);
+      const spoken = (languages || [])
+        .filter((l) => l.proficiency !== "understood")
+        .map((l) => l.language);
+      const understoodOnly = (languages || [])
+        .filter((l) => l.proficiency === "understood")
+        .map((l) => l.language);
+      const understood = understoodOnly.length > 0 ? understoodOnly : spoken;
       const userInterests = (interests || []).map((i) => i.interest);
 
       return {
@@ -47,7 +91,7 @@ export const profileService = {
         region: profile.region || undefined,
         state: profile.state || undefined,
         languagesSpoken: spoken,
-        languagesUnderstood: spoken,
+        languagesUnderstood: understood,
         preferredLanguage: profile.preferred_language || "hi",
         interests: userInterests,
         conversationMode: "text",
@@ -68,7 +112,7 @@ export const profileService = {
     }
 
     try {
-      const updates: Record<string, unknown> = {};
+      const updates: Database["public"]["Tables"]["profiles"]["Insert"] = { id: userId };
       if (data.displayName !== undefined) updates.display_name = data.displayName;
       if (data.bio !== undefined) updates.bio = data.bio;
       if (data.avatarUrl !== undefined) updates.avatar_url = data.avatarUrl;
@@ -79,7 +123,7 @@ export const profileService = {
 
       const { error: profileError } = await supabase
         .from("profiles")
-        .upsert({ id: userId, ...updates } as any);
+        .upsert(updates);
 
       if (profileError) {
         console.warn("Failed to update profiles in Supabase:", profileError);
@@ -87,28 +131,75 @@ export const profileService = {
       }
 
       // Sync languages if provided
-      if (data.languagesSpoken && Array.isArray(data.languagesSpoken)) {
-        await supabase.from("user_languages").delete().eq("user_id", userId);
-        if (data.languagesSpoken.length > 0) {
-          const langRows = data.languagesSpoken.map((lang) => ({
-            user_id: userId,
-            language: lang,
-            proficiency: "fluent",
-            is_preferred: lang === data.preferredLanguage,
-          }));
-          await supabase.from("user_languages").insert(langRows);
+      if (Array.isArray(data.languagesSpoken) || Array.isArray(data.languagesUnderstood)) {
+        if (Array.isArray(data.languagesSpoken)) {
+          const { error: delSpokenErr } = await supabase
+            .from("user_languages")
+            .delete()
+            .eq("user_id", userId)
+            .neq("proficiency", "understood");
+          if (delSpokenErr) {
+            console.warn("Failed to clear spoken languages:", delSpokenErr);
+            return false;
+          }
+          if (data.languagesSpoken.length > 0) {
+            const spokenRows = Array.from(new Set(data.languagesSpoken)).map((lang) => ({
+              user_id: userId,
+              language: lang,
+              proficiency: "fluent",
+              is_preferred: lang === data.preferredLanguage,
+            }));
+            const { error: insSpokenErr } = await supabase.from("user_languages").insert(spokenRows);
+            if (insSpokenErr) {
+              console.warn("Failed to insert spoken languages:", insSpokenErr);
+              return false;
+            }
+          }
+        }
+
+        if (Array.isArray(data.languagesUnderstood)) {
+          const { error: delUndErr } = await supabase
+            .from("user_languages")
+            .delete()
+            .eq("user_id", userId)
+            .eq("proficiency", "understood");
+          if (delUndErr) {
+            console.warn("Failed to clear understood languages:", delUndErr);
+            return false;
+          }
+          if (data.languagesUnderstood.length > 0) {
+            const undRows = Array.from(new Set(data.languagesUnderstood)).map((lang) => ({
+              user_id: userId,
+              language: lang,
+              proficiency: "understood",
+              is_preferred: false,
+            }));
+            const { error: insUndErr } = await supabase.from("user_languages").insert(undRows);
+            if (insUndErr) {
+              console.warn("Failed to insert understood languages:", insUndErr);
+              return false;
+            }
+          }
         }
       }
 
       // Sync interests if provided
       if (data.interests && Array.isArray(data.interests)) {
-        await supabase.from("user_interests").delete().eq("user_id", userId);
+        const { error: delIntErr } = await supabase.from("user_interests").delete().eq("user_id", userId);
+        if (delIntErr) {
+          console.warn("Failed to clear interests:", delIntErr);
+          return false;
+        }
         if (data.interests.length > 0) {
-          const interestRows = data.interests.map((interest) => ({
+          const interestRows = Array.from(new Set(data.interests)).map((interest) => ({
             user_id: userId,
             interest,
           }));
-          await supabase.from("user_interests").insert(interestRows);
+          const { error: insIntErr } = await supabase.from("user_interests").insert(interestRows);
+          if (insIntErr) {
+            console.warn("Failed to insert interests:", insIntErr);
+            return false;
+          }
         }
       }
 
@@ -155,26 +246,7 @@ export const profileService = {
         return [];
       }
 
-      return data.map((p: any) => {
-        const spoken = (p.user_languages || []).map((l: any) => l.language);
-        const interests = (p.user_interests || []).map((i: any) => i.interest);
-        return {
-          id: p.id,
-          displayName: p.display_name || "Baatchit Member",
-          bio: p.bio || "",
-          avatarUrl: p.avatar_url || undefined,
-          region: p.region || undefined,
-          state: p.state || undefined,
-          languagesSpoken: spoken,
-          languagesUnderstood: spoken,
-          preferredLanguage: p.preferred_language || "hi",
-          interests,
-          conversationMode: "text",
-          conversationMood: "casual",
-          joinedAt: p.created_at,
-          isOnboarded: p.is_onboarded,
-        };
-      });
+      return (data as unknown as JoinedProfileRow[]).map(mapJoinedProfile);
     } catch (err) {
       console.warn("Error fetching profiles by IDs:", err);
       return [];
@@ -211,26 +283,7 @@ export const profileService = {
         return [];
       }
 
-      return data.map((p: any) => {
-        const spoken = (p.user_languages || []).map((l: any) => l.language);
-        const interests = (p.user_interests || []).map((i: any) => i.interest);
-        return {
-          id: p.id,
-          displayName: p.display_name || "Baatchit Member",
-          bio: p.bio || "",
-          avatarUrl: p.avatar_url || undefined,
-          region: p.region || undefined,
-          state: p.state || undefined,
-          languagesSpoken: spoken,
-          languagesUnderstood: spoken,
-          preferredLanguage: p.preferred_language || "hi",
-          interests,
-          conversationMode: "text",
-          conversationMood: "casual",
-          joinedAt: p.created_at,
-          isOnboarded: p.is_onboarded,
-        };
-      });
+      return (data as unknown as JoinedProfileRow[]).map(mapJoinedProfile);
     } catch (err) {
       console.warn("Error fetching all profiles:", err);
       return [];

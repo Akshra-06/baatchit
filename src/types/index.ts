@@ -65,7 +65,7 @@ export type MatchProfile = {
 
 export type TranslationView = "translated" | "original" | "both";
 
-export type TranslationStatus = "completed" | "loading" | "unavailable" | "none";
+export type TranslationStatus = "pending" | "completed" | "loading" | "unavailable" | "none";
 
 export type Message = {
   id: string;
@@ -78,6 +78,8 @@ export type Message = {
   translatedLanguage?: string;
   translatedToLanguage?: string;
   translationStatus?: TranslationStatus;
+  translationProvider?: string;
+  translatedAt?: string;
   timestamp: string;
   isOwn: boolean;
   status: "sending" | "sent" | "delivered" | "read";

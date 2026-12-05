@@ -31,24 +31,37 @@ export default function ProfilePage() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Partial<UserProfile>>({});
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [showAvatarPicker, setShowAvatarPicker] = useState(false);
 
   useEffect(() => {
-    const user = authService.getCurrentUser();
-    if (user?.profile) {
-      setProfile(user.profile);
-      setDraft(user.profile);
-    }
+    let active = true;
+    authService.refreshSession().then((user) => {
+      if (!active) return;
+      const resolved = user?.profile || authService.getCurrentUser()?.profile;
+      if (resolved) {
+        setProfile(resolved);
+        setDraft(resolved);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSave = async () => {
     if (!draft) return;
-    const updated = await authService.updateProfile(draft);
-    setProfile(updated);
-    setEditing(false);
-    setShowAvatarPicker(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    setSaveError("");
+    try {
+      const updated = await authService.updateProfile(draft);
+      setProfile(updated);
+      setEditing(false);
+      setShowAvatarPicker(false);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (err: unknown) {
+      setSaveError(err instanceof Error ? err.message : "Could not save profile changes.");
+    }
   };
 
   const toggleArr = (arr: string[], val: string) =>
@@ -203,21 +216,47 @@ export default function ProfilePage() {
       </div>
 
       {/* Profile Details & Form Controls */}
+      {saveError && (
+        <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-600">
+          {saveError}
+        </div>
+      )}
+
       <div className="space-y-6">
-        {/* Display Name */}
-        <div className="bg-white border border-[#E6E2DA] rounded-3xl p-6 sm:p-7 shadow-xs">
-          <label className="block text-xs font-bold uppercase tracking-wider text-[#18252D] mb-3">
-            Display Name
-          </label>
-          {editing ? (
-            <input
-              value={draft.displayName ?? ""}
-              onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
-              className="w-full bg-[#F7F5F0] border border-[#E6E2DA] rounded-xl px-4 py-3 text-sm text-[#18252D] focus:outline-none focus:border-[#C47D68] focus:ring-2 focus:ring-[#C47D68]/15 transition"
-            />
-          ) : (
-            <p className="text-base text-[#18252D] font-medium">{profile.displayName}</p>
-          )}
+        {/* Display Name & Location */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+          <div className="bg-white border border-[#E6E2DA] rounded-3xl p-6 sm:p-7 shadow-xs">
+            <label className="block text-xs font-bold uppercase tracking-wider text-[#18252D] mb-3">
+              Display Name
+            </label>
+            {editing ? (
+              <input
+                value={draft.displayName ?? ""}
+                onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
+                className="w-full bg-[#F7F5F0] border border-[#E6E2DA] rounded-xl px-4 py-3 text-sm text-[#18252D] focus:outline-none focus:border-[#C47D68] focus:ring-2 focus:ring-[#C47D68]/15 transition"
+              />
+            ) : (
+              <p className="text-base text-[#18252D] font-medium">{profile.displayName}</p>
+            )}
+          </div>
+
+          <div className="bg-white border border-[#E6E2DA] rounded-3xl p-6 sm:p-7 shadow-xs">
+            <label className="block text-xs font-bold uppercase tracking-wider text-[#18252D] mb-3">
+              City or State <span className="text-[#999] font-normal">(optional)</span>
+            </label>
+            {editing ? (
+              <input
+                value={draft.state ?? ""}
+                onChange={(e) => setDraft({ ...draft, state: e.target.value })}
+                placeholder="e.g. Maharashtra, Karnataka"
+                className="w-full bg-[#F7F5F0] border border-[#E6E2DA] rounded-xl px-4 py-3 text-sm text-[#18252D] focus:outline-none focus:border-[#C47D68] focus:ring-2 focus:ring-[#C47D68]/15 transition"
+              />
+            ) : (
+              <p className="text-base text-[#18252D] font-medium">
+                {profile.state || profile.region || <span className="text-sm text-[#999] italic font-serif">Not set</span>}
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Bio */}

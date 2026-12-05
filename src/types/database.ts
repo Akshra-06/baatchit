@@ -225,6 +225,66 @@ export interface Database {
           }
         ];
       };
+      conversation_requests: {
+        Row: {
+          id: string;
+          requester_id: string;
+          recipient_id: string;
+          topic_id: string;
+          topic: string;
+          status: "pending" | "accepted" | "declined" | "cancelled" | "expired";
+          conversation_id: string | null;
+          created_at: string;
+          updated_at: string;
+          responded_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          requester_id: string;
+          recipient_id: string;
+          topic_id: string;
+          topic: string;
+          status?: "pending" | "accepted" | "declined" | "cancelled" | "expired";
+          conversation_id?: string | null;
+          created_at?: string;
+          updated_at?: string;
+          responded_at?: string | null;
+        };
+        Update: {
+          id?: string;
+          requester_id?: string;
+          recipient_id?: string;
+          topic_id?: string;
+          topic?: string;
+          status?: "pending" | "accepted" | "declined" | "cancelled" | "expired";
+          conversation_id?: string | null;
+          updated_at?: string;
+          responded_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "conversation_requests_requester_id_fkey";
+            columns: ["requester_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "conversation_requests_recipient_id_fkey";
+            columns: ["recipient_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "conversation_requests_conversation_id_fkey";
+            columns: ["conversation_id"];
+            isOneToOne: false;
+            referencedRelation: "conversations";
+            referencedColumns: ["id"];
+          }
+        ];
+      };
       messages: {
         Row: {
           id: string;
@@ -235,6 +295,8 @@ export interface Database {
           translated_text: string | null;
           translated_language: string | null;
           translation_status: string;
+          translation_provider: string | null;
+          translated_at: string | null;
           created_at: string;
         };
         Insert: {
@@ -246,6 +308,8 @@ export interface Database {
           translated_text?: string | null;
           translated_language?: string | null;
           translation_status?: string;
+          translation_provider?: string | null;
+          translated_at?: string | null;
           created_at?: string;
         };
         Update: {
@@ -257,6 +321,8 @@ export interface Database {
           translated_text?: string | null;
           translated_language?: string | null;
           translation_status?: string;
+          translation_provider?: string | null;
+          translated_at?: string | null;
           created_at?: string;
         };
         Relationships: [
@@ -278,7 +344,24 @@ export interface Database {
       };
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      get_busy_user_ids: {
+        Args: { p_user_ids: string[] };
+        Returns: { user_id: string }[];
+      };
+      send_conversation_request: {
+        Args: { p_recipient_id: string; p_topic_id: string; p_topic: string };
+        Returns: Database["public"]["Tables"]["conversation_requests"]["Row"];
+      };
+      respond_to_conversation_request: {
+        Args: { p_request_id: string; p_action: string };
+        Returns: Database["public"]["Tables"]["conversation_requests"]["Row"];
+      };
+      end_conversation: {
+        Args: { p_conversation_id: string };
+        Returns: Database["public"]["Tables"]["conversations"]["Row"];
+      };
+    };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;
   };

@@ -4,8 +4,10 @@ import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { ChevronRight, LogOut, Trash2, Bell, Shield, Globe, Eye, Moon, AlertTriangle, Check } from "lucide-react";
-import { authService } from "@/services/authService";
-import type { AppSettings } from "@/types";
+import { authService, isDemoUserId } from "@/services/authService";
+import { presenceService } from "@/services/presenceService";
+import { preferencesService } from "@/services/preferencesService";
+import type { AppSettings, AuthUser } from "@/types";
 
 const SETTINGS_KEY = "baatchit_settings";
 
@@ -67,32 +69,66 @@ function SettingsRow({
 export default function SettingsPage() {
   const router = useRouter();
   const [settings, setSettings] = useState<AppSettings>(authService.getDefaultSettings() as AppSettings);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    setSettings(loadSettings());
-    setHydrated(true);
+    let active = true;
+    const init = async () => {
+      const local = loadSettings();
+      const u = await authService.refreshSession();
+      if (!active) return;
+      setUser(u);
+
+      if (u && !isDemoUserId(u.id)) {
+        const dbPrefs = await preferencesService.getPreferences(u.id);
+        if (!active) return;
+        setSettings({
+          ...local,
+          translationView: dbPrefs.translationView,
+          defaultLanguage: u.profile?.preferredLanguage || local.defaultLanguage,
+        });
+      } else {
+        setSettings(local);
+      }
+      setHydrated(true);
+    };
+    init();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const update = (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
     saveSettings(next);
+
+    if (user && !isDemoUserId(user.id)) {
+      if (patch.translationView !== undefined) {
+        preferencesService.updatePreferences(user.id, {
+          translationView: patch.translationView,
+        });
+      }
+      if (patch.defaultLanguage !== undefined) {
+        authService.updateProfile({ preferredLanguage: patch.defaultLanguage }).catch(() => {});
+      }
+    }
+
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
   };
 
   const handleLogout = async () => {
+    await presenceService.cleanup();
     await authService.signOut();
     router.push("/login");
   };
 
   if (!hydrated) return null;
-
-  const user = authService.getCurrentUser();
 
   return (
     <div className="max-w-2xl mx-auto px-4 sm:px-6 py-8 lg:py-12 space-y-8">

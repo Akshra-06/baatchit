@@ -7,7 +7,7 @@ import DynamicConversationBubble from "@/components/DynamicConversationBubble";
 import DynamicPortrait from "@/components/DynamicPortrait";
 import { LEFT_INDIAN_PROFILES, RIGHT_INDIAN_PROFILES } from "@/data/portraits";
 
-export default function HeroSection({ onOpenModal }: { onOpenModal: () => void }) {
+export default function HeroSection({ onPrimaryCta }: { onPrimaryCta: () => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const shouldReduceMotion = useReducedMotion();
   const isReduced = shouldReduceMotion ?? false;
@@ -259,10 +259,11 @@ export default function HeroSection({ onOpenModal }: { onOpenModal: () => void }
 
             <div className="mt-8 flex items-center justify-center gap-4 flex-wrap">
               <button
-                onClick={onOpenModal}
+                type="button"
+                onClick={onPrimaryCta}
                 className="px-7 py-3.5 rounded-full bg-[#1A1A1A] text-[#F5F0E8] hover:bg-[#2D2D2D] text-sm font-medium flex items-center gap-2.5 group transition-all duration-300 shadow-md hover:shadow-lg cursor-pointer"
               >
-                <span>Start talking</span>
+                <span>Let&apos;s talk</span>
                 <ArrowRight className="w-4 h-4 text-[#C47D68] group-hover:translate-x-1 transition-transform duration-200" />
               </button>
 
@@ -370,10 +371,11 @@ export default function HeroSection({ onOpenModal }: { onOpenModal: () => void }
           {/* 3. Primary & Secondary CTA */}
           <div className="flex items-center justify-center gap-3 sm:gap-4 flex-wrap w-full px-4">
             <button
-              onClick={onOpenModal}
+              type="button"
+              onClick={onPrimaryCta}
               className="w-full sm:w-auto px-7 py-3.5 rounded-full bg-[#1A1A1A] text-[#F5F0E8] hover:bg-[#2D2D2D] text-sm font-medium flex items-center justify-center gap-2.5 group transition-all duration-300 shadow-md cursor-pointer"
             >
-              <span>Start talking</span>
+              <span>Let&apos;s talk</span>
               <ArrowRight className="w-4 h-4 text-[#C47D68] group-hover:translate-x-1 transition-transform" />
             </button>
 

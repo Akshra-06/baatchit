@@ -1,16 +1,31 @@
 // ============================================================
-// BAATCHIT — Multilingual Translation Service (Modular Architecture)
-// Ready for external Translation API integration.
+// BAATCHIT — Hybrid Multilingual Translation Orchestrator
+// Priority: 1) Browser-native Translator API, 2) Cloud MT /api/translate,
+//           3) Graceful failure ('unavailable').
+// Keeps curated demo replies strictly isolated for demo mode.
 // ============================================================
 
 import type { TranslationStatus } from "@/types";
+import { browserTranslator } from "@/lib/translation/browserTranslator";
+import {
+  normalizeLanguageCode,
+  getLanguageLabel,
+  type TranslationResult,
+  type LanguageDetectionResult,
+} from "@/lib/translation/types";
+
+export type { TranslationResult, LanguageDetectionResult };
+export { normalizeLanguageCode, getLanguageLabel };
 
 export interface TranslatedResult {
   originalText: string;
   originalLanguage: string;
-  translatedText: string;
+  translatedText: string | null;
   translatedLanguage: string;
   translationStatus: TranslationStatus;
+  translationProvider?: string;
+  translatedAt?: string;
+  latencyMs?: number;
 }
 
 export interface PartnerReplyTemplate {
@@ -20,7 +35,7 @@ export interface PartnerReplyTemplate {
   translatedLanguage: string;
 }
 
-// Curated authentic partner auto-replies in native scripts
+// Curated authentic partner auto-replies strictly for isolated Demo Mode
 const LANGUAGE_REPLIES: Record<string, PartnerReplyTemplate[]> = {
   kannada: [
     {
@@ -35,24 +50,6 @@ const LANGUAGE_REPLIES: Record<string, PartnerReplyTemplate[]> = {
       translatedText: "I completely agree. In our family discussions we always circle back to that exact thought.",
       translatedLanguage: "English",
     },
-    {
-      originalText: "ಬೆಂಗಳೂರಿನಲ್ಲಿ ಕಳೆದ ಹಲವು ವರ್ಷಗಳು ಈ ವಿಷಯದ ಬಗ್ಗೆ ನನ್ನ ದೃಷ್ಟಿಕೋನವನ್ನು ಬದಲಾಯಿಸಿವೆ. ನಿಮಗೆ ಈ ವಿಷಯದಲ್ಲಿ ಯಾವಾಗ ಆಸಕ್ತಿ ಹುಟ್ಟಿತು?",
-      originalLanguage: "Kannada",
-      translatedText: "Living in Bengaluru has made me see this differently over the years. What first sparked your interest in this?",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "ನಿಮಗೆ ಇತಿಹಾಸದಲ್ಲಿ ಯಾವ ಕಾಲಘಟ್ಟ ಹೆಚ್ಚು ಇಷ್ಟ? ನನಗೆ ಕಲೆ ಮತ್ತು ಸಾಹಿತ್ಯದ ಕಾಲ ಸದಾ ಆಕರ್ಷಿಸುತ್ತದೆ.",
-      originalLanguage: "Kannada",
-      translatedText: "Which period of history interests you the most? The era of art and literature always attracts me.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "ವಿವಿಧ ಸ್ಥಳಗಳ ಇಬ್ಬರು ವ್ಯಕ್ತಿಗಳು ಒಂದೇ ರೀತಿಯ ಆಲೋಚನೆ ಹಂಚಿಕೊಳ್ಳುವುದು ಎಷ್ಟು ಅದ್ಭುತ ಅಲ್ವಾ?",
-      originalLanguage: "Kannada",
-      translatedText: "Isn't it wonderful how two people from different places can share the exact same thought?",
-      translatedLanguage: "English",
-    },
   ],
   hindi: [
     {
@@ -62,21 +59,9 @@ const LANGUAGE_REPLIES: Record<string, PartnerReplyTemplate[]> = {
       translatedLanguage: "English",
     },
     {
-      originalText: "मुझे बचपन से ही विज्ञान में बहुत दिलचस्पी रही है। क्या आपको भी यही पसंद है?",
-      originalLanguage: "Hindi",
-      translatedText: "I have been very interested in science since childhood. Do you feel the same way?",
-      translatedLanguage: "English",
-    },
-    {
       originalText: "मैं पूरी तरह सहमत हूँ। हमारे यहाँ अक्सर शाम की चाय पर ऐसी बातों पर चर्चा होती है।",
       originalLanguage: "Hindi",
       translatedText: "I completely agree. We often have discussions like this back home over evening tea.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "बिल्कुल सही बात! जब दो अजनबी खुलकर बात करते हैं, तभी असली समझ बनती है।",
-      originalLanguage: "Hindi",
-      translatedText: "Spot on! When two strangers speak with an open mind, genuine understanding emerges.",
       translatedLanguage: "English",
     },
   ],
@@ -87,106 +72,6 @@ const LANGUAGE_REPLIES: Record<string, PartnerReplyTemplate[]> = {
       translatedText: "That is such a thoughtful way to look at it. I had not considered that angle.",
       translatedLanguage: "English",
     },
-    {
-      originalText: "तुम्हाला प्रवास करायला आवडतो का? सह्याद्रीचे डोंगर मला नेहमी नवी प्रेरणा देतात.",
-      originalLanguage: "Marathi",
-      translatedText: "Do you like to travel? The Sahyadri mountains always bring me fresh inspiration.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "पुण्यातल्या शांत संध्याकाळी अशी चर्चा करणे खरोखरच खूप सुखद वाटते.",
-      originalLanguage: "Marathi",
-      translatedText: "Having a conversation like this on a quiet Pune evening is truly a pleasant experience.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "अगदी बरोबर! प्रत्येक माणसाकडे सांगण्यासारखी एक अनोखी गोष्ट असतेच.",
-      originalLanguage: "Marathi",
-      translatedText: "Exactly right! Every single person carries a unique story worth listening to.",
-      translatedLanguage: "English",
-    },
-  ],
-  gujarati: [
-    {
-      originalText: "આ ખરેખર એક ઊંડો વિચાર છે. મેં ક્યારેય આ રીતે વિચાર્યું નહોતું.",
-      originalLanguage: "Gujarati",
-      translatedText: "That is such a thoughtful way to look at it. I had not considered that angle.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "તમને કઈ વસ્તુ સૌથી વધુ પ્રેરણા આપે છે? મને સાદા માણસોના જીવનમાંથી ઘણું શીખવા મળે છે.",
-      originalLanguage: "Gujarati",
-      translatedText: "What inspires you the most? I learn a great deal from the lives of ordinary people.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "હું તમારી સાથે સંપૂર્ણપણે સંમત છું. આ વિષય પર આગળ વાત કરવા જેવી છે.",
-      originalLanguage: "Gujarati",
-      translatedText: "I completely agree with you. This topic is well worth exploring further.",
-      translatedLanguage: "English",
-    },
-  ],
-  tamil: [
-    {
-      originalText: "அதை நீங்கள் பார்க்கும் விதம் மிகவும் சிந்திக்க வைக்கிறது. நான் அந்த கோணத்தில் யோசித்ததில்லை.",
-      originalLanguage: "Tamil",
-      translatedText: "That is such a thoughtful way to look at it. I had not considered that angle.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "முற்றிலும் உண்மை. என் ஆசிரியருடன் நடந்த ஒரு பழைய உரையாடல் இது எனக்கு நினைவூட்டுகிறது.",
-      originalLanguage: "Tamil",
-      translatedText: "Completely true. This reminds me of an old conversation I had with my teacher.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "சென்னையில் கடற்கரையில் அமர்ந்து பேசும்போது தோன்றும் அதே அமைதி இந்த உரையாடலிலும் கிடைக்கிறது.",
-      originalLanguage: "Tamil",
-      translatedText: "This dialogue brings the same tranquility as sitting by the Chennai beach talking.",
-      translatedLanguage: "English",
-    },
-  ],
-  bengali: [
-    {
-      originalText: "আপনার এই দৃষ্টিভঙ্গিটি সত্যিই খুব চিন্তাশীল। আমি এই দিক থেকে ভাবিনি।",
-      originalLanguage: "Bengali",
-      translatedText: "That is such a thoughtful way to look at it. I had not considered that angle.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "আমি পুরোপুরি একমত। সাহিত্য আর দর্শনের আলোচনাতেই তো মনের আসল আনন্দ।",
-      originalLanguage: "Bengali",
-      translatedText: "I completely agree. Discussions on literature and philosophy bring the mind's true joy.",
-      translatedLanguage: "English",
-    },
-  ],
-  punjabi: [
-    {
-      originalText: "ਤੁਹਾਡਾ ਇਹ ਨਜ਼ਰੀਆ ਬਹੁਤ ਸੋਚਣ ਵਾਲਾ ਹੈ। ਮੈਂ ਇਸ ਪਾਸਿਓਂ ਕਦੇ ਨਹੀਂ ਸੋਚਿਆ ਸੀ।",
-      originalLanguage: "Punjabi",
-      translatedText: "That is such a thoughtful way to look at it. I had not considered that angle.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "ਸੱਚੀ ਗੱਲ ਏ! ਅਨਜਾਣ ਲੋਕਾਂ ਨਾਲ ਦਿਲੋਂ ਗੱਲਬਾਤ ਕਰਕੇ ਹੀ ਦੁਨੀਆ ਦਾ ਅਸਲੀ ਪਤਾ ਲੱਗਦਾ ਹੈ।",
-      originalLanguage: "Punjabi",
-      translatedText: "True words! Speaking candidly with strangers is how we truly understand the world.",
-      translatedLanguage: "English",
-    },
-  ],
-  telugu: [
-    {
-      originalText: "మీరు చెప్పిన విధానం చాలా ఆలోచింపజేసేలా ఉంది. నేను ఆ కోణం నుండి ఆలోచించలేదు.",
-      originalLanguage: "Telugu",
-      translatedText: "That is such a thoughtful way to look at it. I had not considered that angle.",
-      translatedLanguage: "English",
-    },
-    {
-      originalText: "నేను మీతో పూర్తిగా ఏకీభవిస్తున్నాను. మన అనుభవాలే మనకు సరైన పాఠాలు నేర్పుతాయి.",
-      originalLanguage: "Telugu",
-      translatedText: "I completely agree with you. Our own experiences teach us the truest lessons.",
-      translatedLanguage: "English",
-    },
   ],
   english: [
     {
@@ -195,56 +80,323 @@ const LANGUAGE_REPLIES: Record<string, PartnerReplyTemplate[]> = {
       translatedText: "यह सोचने का कितना विचारशील नज़रिया है। मैंने इस पहलू से कभी नहीं सोचा था।",
       translatedLanguage: "Hindi",
     },
-    {
-      originalText: "I completely agree. In our family discussions we always circle back to that exact thought.",
-      originalLanguage: "English",
-      translatedText: "ನಾನು ಸಂಪೂರ್ಣವಾಗಿ ಒಪ್ಪುತ್ತೇನೆ. ನಮ್ಮ ಕುಟುಂಬದ ಚರ್ಚೆಗಳಲ್ಲಿ ನಾವು ಯಾವಾಗಲೂ ಈ ವಿಷಯಕ್ಕೆ ಮರಳುತ್ತೇವೆ.",
-      translatedLanguage: "Kannada",
-    },
   ],
 };
 
-export const translationService = {
+function inferLanguageFromScript(text: string, hintCode?: string): string | null {
+  if (/[\u0C80-\u0CFF]/.test(text)) return "kn";
+  if (/[\u0B80-\u0BFF]/.test(text)) return "ta";
+  if (/[\u0C00-\u0C7F]/.test(text)) return "te";
+  if (/[\u0D00-\u0D7F]/.test(text)) return "ml";
+  if (/[\u0A80-\u0AFF]/.test(text)) return "gu";
+  if (/[\u0A00-\u0A7F]/.test(text)) return "pa";
+  if (/[\u0980-\u09FF]/.test(text)) return hintCode === "as" ? "as" : "bn";
+  if (/[\u0600-\u06FF]/.test(text)) return hintCode === "ks" ? "ks" : "ur";
+  if (/[\u0B00-\u0B7F]/.test(text)) return "or";
+  if (/[\u0900-\u097F]/.test(text)) {
+    if (hintCode && ["hi", "mr", "ne", "kok"].includes(hintCode)) return hintCode;
+    return "hi";
+  }
+  if (/[A-Za-z]/.test(text) && !/[^\u0000-\u024F]/.test(text)) {
+    return "en";
+  }
+  return null;
+}
+
+class HybridTranslationService {
+  private resultCache = new Map<string, TranslationResult>();
+  private inFlight = new Map<string, Promise<TranslationResult>>();
+
   /**
-   * Translates text from source language to target language.
-   * If source === target, returns original text without redundant translation.
+   * Synchronously resolve source language using script detection + user hint
+   * so user-gesture activation is never lost before Translator.create().
+   */
+  resolveSourceLanguageSync(text: string, preferredHint?: string | null): string {
+    const normalizedHint = normalizeLanguageCode(preferredHint);
+    const scriptLang = inferLanguageFromScript(text, normalizedHint);
+    if (scriptLang) return scriptLang;
+    return normalizedHint || "";
+  }
+
+  /**
+   * Pre-check browser availability for a conversation language pair on room mount.
+   */
+  async precheckPairAvailability(sourceLang?: string | null, targetLang?: string | null) {
+    const src = normalizeLanguageCode(sourceLang);
+    const tgt = normalizeLanguageCode(targetLang);
+    if (src && tgt && src !== tgt && browserTranslator.isTranslatorSupported()) {
+      await browserTranslator.checkPairAvailability(src, tgt);
+    }
+  }
+
+  /**
+   * Determine if translation is needed between two languages.
+   */
+  shouldTranslate(sourceLanguage?: string | null, targetLanguage?: string | null): boolean {
+    const src = normalizeLanguageCode(sourceLanguage);
+    const tgt = normalizeLanguageCode(targetLanguage);
+    return Boolean(src && tgt && src !== tgt);
+  }
+
+  /**
+   * Resolve source language using known user preference hint first;
+   * only invoke browser LanguageDetector or cloud detection if unknown.
+   */
+  async resolveSourceLanguage(
+    text: string,
+    preferredHint?: string | null
+  ): Promise<LanguageDetectionResult> {
+    const syncGuess = this.resolveSourceLanguageSync(text, preferredHint);
+    if (syncGuess) {
+      return {
+        language: syncGuess,
+        confidence: 1,
+        provider: "hint",
+      };
+    }
+
+    // Try browser-native LanguageDetector API
+    const browserDetected = await browserTranslator.detectLanguage(text);
+    if (browserDetected.language) {
+      return {
+        language: normalizeLanguageCode(browserDetected.language),
+        confidence: browserDetected.confidence,
+        provider: browserDetected.provider,
+      };
+    }
+
+    // Fall back to cloud language detection if configured
+    try {
+      const res = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, detectOnly: true }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.detectedLanguage) {
+          return {
+            language: normalizeLanguageCode(data.detectedLanguage),
+            confidence: data.confidence ?? 0,
+            provider: "cloud",
+          };
+        }
+      }
+    } catch {
+      // Ignore detection network error
+    }
+
+    return { language: null, confidence: 0, provider: "none" };
+  }
+
+  /**
+   * Translate text using browser-native Translator API first,
+   * falling back to /api/translate cloud machine translation.
+   */
+  async translateMessage(params: {
+    messageId?: string;
+    text: string;
+    sourceLanguage?: string | null;
+    targetLanguage: string;
+    onProgress?: (state: "downloading" | "ready", progress?: number) => void;
+    browserOnly?: boolean;
+  }): Promise<TranslationResult> {
+    const cleanText = params.text.trim();
+    const tgt = normalizeLanguageCode(params.targetLanguage);
+    let src = normalizeLanguageCode(params.sourceLanguage);
+
+    if (!cleanText || !tgt) {
+      return {
+        originalText: params.text,
+        originalLanguage: src || "unknown",
+        translatedText: null,
+        translatedLanguage: tgt || "",
+        translationStatus: "unavailable",
+        translationProvider: "none",
+        error: "Missing text or target language.",
+      };
+    }
+
+    if (!src) {
+      const detected = await this.resolveSourceLanguage(cleanText);
+      src = detected.language || "";
+    }
+
+    if (src && src === tgt) {
+      return {
+        originalText: params.text,
+        originalLanguage: src,
+        translatedText: null,
+        translatedLanguage: tgt,
+        translationStatus: "none",
+        translationProvider: "none",
+      };
+    }
+
+    const cacheKey = `${params.messageId || cleanText}|${src || "auto"}|${tgt}`;
+    const cached = this.resultCache.get(cacheKey);
+    if (cached && cached.translationStatus === "completed") {
+      return cached;
+    }
+
+    const pending = this.inFlight.get(cacheKey);
+    if (pending) {
+      return pending;
+    }
+
+    const promise = this.executeTranslation({
+      text: cleanText,
+      sourceLanguage: src,
+      targetLanguage: tgt,
+      onProgress: params.onProgress,
+      browserOnly: params.browserOnly,
+    })
+      .then((result) => {
+        if (result.translationStatus === "completed") {
+          this.resultCache.set(cacheKey, result);
+        }
+        return result;
+      })
+      .finally(() => {
+        this.inFlight.delete(cacheKey);
+      });
+
+    this.inFlight.set(cacheKey, promise);
+    return promise;
+  }
+
+  private async executeTranslation(params: {
+    text: string;
+    sourceLanguage: string;
+    targetLanguage: string;
+    onProgress?: (state: "downloading" | "ready", progress?: number) => void;
+    browserOnly?: boolean;
+  }): Promise<TranslationResult> {
+    const { text, sourceLanguage, targetLanguage, onProgress, browserOnly } = params;
+
+    // 1. Try Browser-native Chrome Translator API when source & target are known
+    if (sourceLanguage && browserTranslator.isTranslatorSupported()) {
+      const avail = await browserTranslator.checkPairAvailability(
+        sourceLanguage,
+        targetLanguage
+      );
+      if (avail === "available" || avail === "downloadable" || avail === "downloading") {
+        try {
+          const { translatedText, latencyMs } = await browserTranslator.translate(
+            text,
+            sourceLanguage,
+            targetLanguage,
+            onProgress
+          );
+          const trimmed = translatedText.trim();
+          if (trimmed && trimmed !== text) {
+            return {
+              originalText: text,
+              originalLanguage: sourceLanguage,
+              translatedText: trimmed,
+              translatedLanguage: targetLanguage,
+              translationStatus: "completed",
+              translationProvider: "chrome-translator",
+              translatedAt: new Date().toISOString(),
+              latencyMs,
+            };
+          }
+        } catch (err) {
+          console.warn("Chrome Translator API failed, falling back to cloud:", err);
+        }
+      }
+    }
+
+    if (browserOnly) {
+      return {
+        originalText: text,
+        originalLanguage: sourceLanguage || "unknown",
+        translatedText: null,
+        translatedLanguage: targetLanguage,
+        translationStatus: "unavailable",
+        translationProvider: "none",
+        error: "Browser Translator API unavailable for this pair.",
+      };
+    }
+
+    // 2. Cloud machine-translation fallback via Next.js backend (/api/translate)
+    try {
+      const start = performance.now();
+      const res = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          sourceLanguage: sourceLanguage || undefined,
+          targetLanguage,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      const latencyMs = data?.latencyMs ?? Math.round(performance.now() - start);
+
+      if (res.ok && data?.translationStatus === "completed" && data?.translatedText) {
+        return {
+          originalText: text,
+          originalLanguage: data.detectedSourceLanguage || sourceLanguage || "unknown",
+          translatedText: data.translatedText,
+          translatedLanguage: targetLanguage,
+          translationStatus: "completed",
+          translationProvider: data.translationProvider || "cloud-google",
+          translatedAt: data.translatedAt || new Date().toISOString(),
+          latencyMs,
+        };
+      }
+
+      return {
+        originalText: text,
+        originalLanguage: data?.detectedSourceLanguage || sourceLanguage || "unknown",
+        translatedText: null,
+        translatedLanguage: targetLanguage,
+        translationStatus: data?.translationStatus || "unavailable",
+        translationProvider: data?.translationProvider || "none",
+        latencyMs,
+        error: data?.error || "Translation unavailable.",
+      };
+    } catch (err: unknown) {
+      return {
+        originalText: text,
+        originalLanguage: sourceLanguage || "unknown",
+        translatedText: null,
+        translatedLanguage: targetLanguage,
+        translationStatus: "unavailable",
+        translationProvider: "none",
+        error: err instanceof Error ? err.message : "Cloud translation request failed.",
+      };
+    }
+  }
+
+  /**
+   * Convenience wrapper preserving earlier signature while enforcing real translation semantics.
    */
   async translate(
     text: string,
     sourceLanguage: string,
     targetLanguage: string
   ): Promise<TranslatedResult> {
-    const src = (sourceLanguage || "English").toLowerCase();
-    const tgt = (targetLanguage || "English").toLowerCase();
-
-    // If source and target are the same language, no translation needed
-    if (src === tgt) {
-      return {
-        originalText: text,
-        originalLanguage: sourceLanguage,
-        translatedText: text,
-        translatedLanguage: targetLanguage,
-        translationStatus: "completed",
-      };
-    }
-
-    // In production, invoke translation API here:
-    // const res = await fetch('/api/translate', { method: 'POST', body: JSON.stringify({ text, source: src, target: tgt }) });
-    
-    return {
-      originalText: text,
-      originalLanguage: sourceLanguage,
-      translatedText: text, // Fallback if no specific translation rule matched
-      translatedLanguage: targetLanguage,
-      translationStatus: "completed",
-    };
-  },
+    return this.translateMessage({ text, sourceLanguage, targetLanguage });
+  }
 
   /**
-   * Fetches an authentic partner reply based on the partner's native language.
-   * Ensures originalText is in native script and translatedText is distinct in the user's language.
+   * Release cached browser Translator instances when leaving a room.
    */
-  getPartnerReply(partnerLanguage: string, replyIndex: number, userPreferredLanguage = "English"): PartnerReplyTemplate {
+  releaseResources() {
+    browserTranslator.releaseAll();
+    this.inFlight.clear();
+  }
+
+  /**
+   * Demo-only curated partner reply generator.
+   */
+  getPartnerReply(
+    partnerLanguage: string,
+    replyIndex: number,
+    userPreferredLanguage = "English"
+  ): PartnerReplyTemplate {
     const key = (partnerLanguage || "").toLowerCase().trim();
     const list = LANGUAGE_REPLIES[key] || LANGUAGE_REPLIES.kannada;
     const template = list[replyIndex % list.length];
@@ -255,5 +407,7 @@ export const translationService = {
       translatedText: template.translatedText,
       translatedLanguage: userPreferredLanguage || "English",
     };
-  },
-};
+  }
+}
+
+export const translationService = new HybridTranslationService();

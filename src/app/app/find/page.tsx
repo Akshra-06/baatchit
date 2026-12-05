@@ -26,7 +26,7 @@ import { MOCK_MATCH_PROFILES } from "@/data/mockUsers";
 import { matchingService } from "@/services/matchingService";
 import { conversationService } from "@/services/conversationService";
 import { presenceService } from "@/services/presenceService";
-import { authService } from "@/services/authService";
+import { authService, isDemoUserId } from "@/services/authService";
 import { profileService } from "@/services/profileService";
 import TopicIcon from "@/components/TopicIcon";
 import type {
@@ -38,6 +38,7 @@ import type {
   UserProfile,
   AuthUser,
   Topic,
+  ConversationRequest,
 } from "@/types";
 
 const LANGUAGE_OPTIONS = [
@@ -109,8 +110,9 @@ function FindPageInner() {
   // Current authenticated user
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
 
-  // Database profiles state
+  // Database profiles & authoritative busy state
   const [dbProfiles, setDbProfiles] = useState<UserProfile[]>([]);
+  const [dbBusyUserIds, setDbBusyUserIds] = useState<Set<string>>(new Set());
   const [dbLoading, setDbLoading] = useState(false);
   const [dbQueryError, setDbQueryError] = useState<string | null>(null);
 
@@ -125,11 +127,14 @@ function FindPageInner() {
   const [selectedTopicFilter, setSelectedTopicFilter] = useState("all");
   const [onlyAvailable, setOnlyAvailable] = useState(true);
 
-  // Direct conversation invitation state
+  // Direct conversation request state
   const [initiatingWithUser, setInitiatingWithUser] = useState<UserPresenceState | null>(null);
   const [chosenTopicId, setChosenTopicId] = useState(initialTopic === "random" ? "philosophy" : initialTopic);
   const [initiatingLoading, setInitiatingLoading] = useState(false);
   const [initiateError, setInitiateError] = useState("");
+  const [activeOutgoingRequest, setActiveOutgoingRequest] = useState<ConversationRequest | null>(null);
+  const [outgoingRequestsByRecipient, setOutgoingRequestsByRecipient] = useState<Map<string, ConversationRequest>>(new Map());
+  const [requestNotice, setRequestNotice] = useState("");
 
   // Existing Radar matching state
   const [screen, setScreen] = useState<"prefs" | "matching" | "matched">("prefs");
@@ -141,16 +146,26 @@ function FindPageInner() {
   });
   const [status, setStatus] = useState<MatchingStatus>("idle");
   const [match, setMatch] = useState<MatchProfile | null>(null);
+  const [radarRealMatch, setRadarRealMatch] = useState<UserPresenceState | null>(null);
+  const [radarNoMatchMsg, setRadarNoMatchMsg] = useState("");
   const [stageIdx, setStageIdx] = useState(0);
   const [cycleAvatarIdx, setCycleAvatarIdx] = useState(0);
   const [radarLoading, setRadarLoading] = useState(false);
 
+  const isDemoSession = isDemoUserId(currentUser?.id);
+
   // 1. Fetch registered profiles from Supabase database
-  const refreshProfilesFromDb = useCallback(async () => {
+  const refreshProfilesFromDb = useCallback(async (userId?: string) => {
+    if (isDemoUserId(userId)) {
+      setDbProfiles([]);
+      return;
+    }
     setDbLoading(true);
     try {
       const profiles = await profileService.getAllProfiles(100);
       setDbProfiles(profiles);
+      const busyIds = await conversationService.getBusyUserIds(profiles.map((p) => p.id));
+      setDbBusyUserIds(busyIds);
       setDbQueryError(null);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to load profiles";
@@ -161,35 +176,116 @@ function FindPageInner() {
     }
   }, []);
 
-  // 2. Initialize current user, fetch DB profiles, and subscribe to Presence
+  // 2. Initialize current user, fetch DB profiles, pending requests, and subscribe to Presence
   useEffect(() => {
-    const u = authService.getCurrentUser();
-    setCurrentUser(u);
+    let mounted = true;
+    let unsubRequests: (() => void) | undefined;
 
-    // Initial database profile fetch
-    refreshProfilesFromDb();
+    const initFind = async () => {
+      const u = await authService.refreshSession();
+      if (!mounted || !u) return;
+      setCurrentUser(u);
+
+      if (!isDemoUserId(u.id)) {
+        await refreshProfilesFromDb(u.id);
+        const { outgoing } = await conversationService.getPendingRequests(u.id);
+        if (mounted) {
+          const map = new Map<string, ConversationRequest>();
+          outgoing.forEach((r) => map.set(r.recipientId, r));
+          setOutgoingRequestsByRecipient(map);
+        }
+
+        unsubRequests = conversationService.subscribeToRequests(u.id, {
+          onRequestUpdated: (req) => {
+            if (!mounted) return;
+            if (req.requesterId === u.id) {
+              setOutgoingRequestsByRecipient((prev) => {
+                const next = new Map(prev);
+                if (req.status === "pending") {
+                  next.set(req.recipientId, req);
+                } else {
+                  next.delete(req.recipientId);
+                }
+                return next;
+              });
+
+              setActiveOutgoingRequest((curr) => {
+                if (!curr || curr.id !== req.id) return curr;
+                if (req.status === "accepted" && req.conversationId) {
+                  setInitiatingWithUser(null);
+                  return null;
+                }
+                if (req.status === "declined") {
+                  setRequestNotice(`${req.recipientName || "The user"} declined your conversation request.`);
+                  return null;
+                }
+                if (req.status === "expired" || req.status === "cancelled") {
+                  setRequestNotice("Conversation request is no longer active.");
+                  return null;
+                }
+                return req;
+              });
+            }
+          },
+        });
+      }
+    };
+
+    initFind();
 
     // Subscribe to channel status changes
     const unsubStatus = presenceService.onStatusChange((st) => {
       setSubscriptionStatus(st);
     });
 
-    // Subscribe to live presence changes
+    // Subscribe to live presence changes (invokes immediately with initial snapshot)
     const unsubPresence = presenceService.onPresenceChange(() => {
       setPresenceMap(presenceService.getPresenceMap());
       setOnlinePresenceKeys(presenceService.getPresenceKeys());
     });
 
-    // Initial presence snapshot
-    setPresenceMap(presenceService.getPresenceMap());
-    setOnlinePresenceKeys(presenceService.getPresenceKeys());
-    setSubscriptionStatus(presenceService.getSubscriptionStatus());
-
     return () => {
+      mounted = false;
       unsubStatus();
       unsubPresence();
+      unsubRequests?.();
     };
   }, [refreshProfilesFromDb]);
+
+  // 2b. Whenever online Presence IDs change, fetch matching profiles + DB busy statuses
+  useEffect(() => {
+    if (!currentUser || isDemoUserId(currentUser.id) || onlinePresenceKeys.length === 0) {
+      return;
+    }
+
+    let cancelled = false;
+    const syncOnlineProfiles = async () => {
+      const [fetched, busyIds] = await Promise.all([
+        profileService.getProfilesByIds(onlinePresenceKeys),
+        conversationService.getBusyUserIds(onlinePresenceKeys),
+      ]);
+      if (cancelled) return;
+
+      setDbProfiles((prev) => {
+        const merged = new Map(prev.map((p) => [p.id, p]));
+        fetched.forEach((p) => merged.set(p.id, p));
+        return Array.from(merged.values());
+      });
+      setDbBusyUserIds((prev) => {
+        const next = new Set(prev);
+        onlinePresenceKeys.forEach((id) => {
+          if (busyIds.has(id)) next.add(id);
+          else next.delete(id);
+        });
+        return next;
+      });
+    };
+
+    syncOnlineProfiles();
+    return () => {
+      cancelled = true;
+    };
+  }, [onlinePresenceKeys, currentUser]);
 
   // 3. Reconcile online presence with Supabase profiles and apply filters
   const { reconciledUsers, matchedIds, excludedRecords } = useMemo(() => {
@@ -227,6 +323,11 @@ function FindPageInner() {
         continue;
       }
 
+      // In authenticated sessions, require an actual DB profile for registered users when available
+      if (!isDemoSession && !dbProfile && discoveryScope === "all_registered") {
+        continue;
+      }
+
       // Resolve language, spoken tongues and interests from DB profile (falling back to presence)
       const resolvedLang = dbProfile?.preferredLanguage || pres?.preferredLanguage || "hi";
       const spokenLangs = dbProfile?.languagesSpoken?.length
@@ -240,10 +341,15 @@ function FindPageInner() {
         ? pres.interests
         : [];
 
-      // Safe availability: default to "available" if online, or "offline" if not in presence
-      const resolvedAvailability: UserPresenceState["availability"] = isOnline
-        ? pres?.availability || "available"
-        : "offline";
+      // Authoritative availability: DB active conversation OR presence busy -> "busy"
+      const isBusyInDb = dbBusyUserIds.has(userId);
+      const resolvedAvailability: UserPresenceState["availability"] = !isOnline
+        ? isBusyInDb
+          ? "busy"
+          : "offline"
+        : isBusyInDb || pres?.availability === "busy"
+        ? "busy"
+        : "available";
 
       const userState: UserPresenceState = {
         userId,
@@ -329,7 +435,9 @@ function FindPageInner() {
     onlinePresenceKeys,
     presenceMap,
     dbProfiles,
+    dbBusyUserIds,
     currentUser?.id,
+    isDemoSession,
     onlyAvailable,
     searchQuery,
     selectedLanguage,
@@ -342,37 +450,64 @@ function FindPageInner() {
     const myId = currentUser?.id;
     return onlinePresenceKeys.filter((key) => {
       if (myId && key === myId) return false;
+      if (dbBusyUserIds.has(key)) return false;
       const p = presenceMap.get(key);
       return (p?.availability || "available") === "available";
     }).length;
-  }, [onlinePresenceKeys, presenceMap, currentUser?.id]);
+  }, [onlinePresenceKeys, presenceMap, dbBusyUserIds, currentUser?.id]);
 
-  // Initiate direct conversation with selected available user
+  // Send direct conversation request to selected available user
   const handleStartDirectConversation = async () => {
     if (!initiatingWithUser || !currentUser) return;
     setInitiatingLoading(true);
     setInitiateError("");
+    setRequestNotice("");
 
     try {
       const topicObj = TOPICS.find((t) => t.id === chosenTopicId) || TOPICS[0];
-      const conv = await conversationService.createDirectConversation({
+      const req = await conversationService.sendRequest({
         targetUser: initiatingWithUser,
         topicId: topicObj.id,
         topicTitle: topicObj.title,
         currentUser,
       });
 
-      // Navigate initiator directly to the conversation room
-      router.push(`/app/room?id=${conv.id}`);
+      setActiveOutgoingRequest(req);
+      setOutgoingRequestsByRecipient((prev) => {
+        const next = new Map(prev);
+        next.set(req.recipientId, req);
+        return next;
+      });
     } catch (err: unknown) {
-      setInitiateError(err instanceof Error ? err.message : "Failed to initiate conversation.");
+      setInitiateError(err instanceof Error ? err.message : "Failed to send conversation request.");
+    } finally {
       setInitiatingLoading(false);
     }
   };
 
-  // Cycling radar portraits during matching
+  const handleCancelOutgoingRequest = async () => {
+    if (!activeOutgoingRequest || initiatingLoading) return;
+    setInitiatingLoading(true);
+    setInitiateError("");
+    try {
+      await conversationService.respondToRequest(activeOutgoingRequest.id, "cancel");
+      setOutgoingRequestsByRecipient((prev) => {
+        const next = new Map(prev);
+        next.delete(activeOutgoingRequest.recipientId);
+        return next;
+      });
+      setActiveOutgoingRequest(null);
+      setInitiatingWithUser(null);
+    } catch (err: unknown) {
+      setInitiateError(err instanceof Error ? err.message : "Failed to cancel request.");
+    } finally {
+      setInitiatingLoading(false);
+    }
+  };
+
+  // Cycling radar portraits during matching (demo mode only)
   useEffect(() => {
-    if (screen !== "matching") return;
+    if (screen !== "matching" || !isDemoSession) return;
     const stageTimer = setInterval(() => {
       setStageIdx((i) => (i + 1) % SEARCHING_STAGES.length);
     }, 1800);
@@ -385,9 +520,73 @@ function FindPageInner() {
       clearInterval(stageTimer);
       clearInterval(avatarTimer);
     };
-  }, [screen]);
+  }, [screen, isDemoSession]);
 
   const startMatching = async (randomTopic = false) => {
+    setRadarNoMatchMsg("");
+    setRadarRealMatch(null);
+    setMatch(null);
+
+    if (!isDemoSession) {
+      // Production real-user radar: only match against online, available registered users
+      setScreen("matching");
+      setStatus("searching");
+      setRadarLoading(true);
+
+      try {
+        const myId = currentUser?.id;
+        const profileMap = new Map(dbProfiles.map((p) => [p.id, p]));
+        const onlineCandidates: UserPresenceState[] = [];
+
+        for (const uid of onlinePresenceKeys) {
+          if (myId && uid === myId) continue;
+          if (dbBusyUserIds.has(uid)) continue;
+          const pres = presenceMap.get(uid);
+          if (!pres || pres.availability !== "available") continue;
+          const prof = profileMap.get(uid);
+          onlineCandidates.push({
+            ...pres,
+            displayName: prof?.displayName || pres.displayName,
+            avatarUrl: prof?.avatarUrl || pres.avatarUrl,
+            preferredLanguage: prof?.preferredLanguage || pres.preferredLanguage,
+            languagesSpoken: prof?.languagesSpoken?.length ? prof.languagesSpoken : pres.languagesSpoken,
+            interests: prof?.interests?.length ? prof.interests : pres.interests,
+            region: prof?.region || pres.region,
+            state: prof?.state || pres.state,
+          });
+        }
+
+        const activeTopic = randomTopic ? "random" : prefs.topicId;
+        let filtered = onlineCandidates;
+        if (activeTopic !== "random") {
+          const topicMatches = filtered.filter((u) => u.interests.includes(activeTopic));
+          if (topicMatches.length > 0) filtered = topicMatches;
+        }
+        if (prefs.region && prefs.region !== "anywhere") {
+          const regionMatches = filtered.filter(
+            (u) => u.region?.toLowerCase() === prefs.region.toLowerCase()
+          );
+          if (regionMatches.length > 0) filtered = regionMatches;
+        }
+
+        if (filtered.length === 0) {
+          setStatus("idle");
+          setRadarNoMatchMsg("No available registered members are online right now. Check Active People Now or try again shortly.");
+          setScreen("prefs");
+          return;
+        }
+
+        const picked = filtered[Math.floor(Math.random() * filtered.length)];
+        setRadarRealMatch(picked);
+        setStatus("found");
+        setScreen("matched");
+      } finally {
+        setRadarLoading(false);
+      }
+      return;
+    }
+
+    // Isolated Demo Mode radar
     setScreen("matching");
     setStatus("searching");
     setRadarLoading(true);
@@ -410,14 +609,24 @@ function FindPageInner() {
   };
 
   const startTalking = async () => {
-    if (!match) return;
+    if (!isDemoSession && radarRealMatch && currentUser) {
+      const topic = TOPICS.find((t) => t.id === prefs.topicId) ?? TOPICS[0];
+      setChosenTopicId(topic.id);
+      setInitiatingWithUser(radarRealMatch);
+      setInitiateError("");
+      setRequestNotice("");
+      setActiveOutgoingRequest(null);
+      return;
+    }
+    if (!match || !isDemoSession) return;
     const topic = TOPICS.find((t) => t.id === prefs.topicId) ?? TOPICS[0];
-    const conv = await conversationService.createFromMatch(match, topic.id, topic.title);
+    const conv = await conversationService.createFromMatch(match, topic.id, topic.title, currentUser?.id);
     router.push(`/app/room?id=${conv.id}`);
   };
 
   const tryAnother = async () => {
     setMatch(null);
+    setRadarRealMatch(null);
     setScreen("matching");
     await startMatching();
   };
@@ -502,7 +711,7 @@ function FindPageInner() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => refreshProfilesFromDb()}
+                    onClick={() => refreshProfilesFromDb(currentUser?.id)}
                     className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer text-[10px]"
                   >
                     <RefreshCw size={11} className={dbLoading ? "animate-spin" : ""} />
@@ -784,14 +993,19 @@ function FindPageInner() {
 
                       {/* Languages */}
                       <div className="mb-3.5">
-                        <div className="flex items-center gap-1.5 text-xs text-[#6B6B6B] mb-1.5">
-                          <Languages size={12} className="text-[#C47D68]" />
+                        <div className="flex items-center gap-1.5 text-xs text-[#6B6B6B] mb-1.5 flex-wrap">
+                          <Languages size={12} className="text-[#C47D68] flex-shrink-0" />
                           <span className="font-medium text-[#18252D]">
                             {getLanguageDisplayName(person.preferredLanguage)}
                           </span>
                           {person.languagesSpoken && person.languagesSpoken.length > 1 && (
                             <span className="text-[11px] text-[#999]">
-                              (+{person.languagesSpoken.length - 1} more)
+                              ({person.languagesSpoken
+                                .filter((l) => l.toLowerCase() !== person.preferredLanguage?.toLowerCase())
+                                .slice(0, 2)
+                                .map((l) => getLanguageDisplayName(l))
+                                .join(", ")}
+                              {person.languagesSpoken.length > 3 ? ` +${person.languagesSpoken.length - 3}` : ""})
                             </span>
                           )}
                         </div>
@@ -821,22 +1035,39 @@ function FindPageInner() {
                     </div>
 
                     {/* Action Button */}
-                    <button
-                      type="button"
-                      disabled={!isAvailable}
-                      onClick={() => {
-                        setInitiatingWithUser(person);
-                        setInitiateError("");
-                      }}
-                      className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                        isAvailable
-                          ? "bg-[#18252D] text-white hover:bg-[#C47D68] shadow-xs"
-                          : "bg-[#E6E2DA]/60 text-[#999] cursor-not-allowed"
-                      }`}
-                    >
-                      <MessageCircle size={14} />
-                      <span>{isAvailable ? "Start conversation" : isBusy ? "Currently In Chat" : "Offline"}</span>
-                    </button>
+                    {(() => {
+                      const existingPending = outgoingRequestsByRecipient.get(person.userId);
+                      return (
+                        <button
+                          type="button"
+                          disabled={!isAvailable}
+                          onClick={() => {
+                            setInitiatingWithUser(person);
+                            setInitiateError("");
+                            setRequestNotice("");
+                            setActiveOutgoingRequest(existingPending || null);
+                          }}
+                          className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                            isAvailable
+                              ? existingPending
+                                ? "bg-[#C47D68] text-white hover:bg-[#b56e5a] shadow-xs cursor-pointer"
+                                : "bg-[#18252D] text-white hover:bg-[#C47D68] shadow-xs cursor-pointer"
+                              : "bg-[#E6E2DA]/60 text-[#999] cursor-not-allowed"
+                          }`}
+                        >
+                          <MessageCircle size={14} />
+                          <span>
+                            {!isAvailable
+                              ? isBusy
+                                ? "Currently In Chat"
+                                : "Offline"
+                              : existingPending
+                              ? "Request Pending"
+                              : "Start conversation"}
+                          </span>
+                        </button>
+                      );
+                    })()}
                   </motion.div>
                 );
               })}
@@ -886,7 +1117,7 @@ function FindPageInner() {
         </div>
       )}
 
-      {/* 3. INITIATE CONVERSATION TOPIC PICKER MODAL */}
+      {/* 3. INITIATE CONVERSATION TOPIC PICKER / REQUEST STATUS MODAL */}
       <AnimatePresence>
         {initiatingWithUser && (
           <motion.div
@@ -895,7 +1126,7 @@ function FindPageInner() {
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
             onClick={() => {
-              if (!initiatingLoading) setInitiatingWithUser(null);
+              if (!initiatingLoading && !activeOutgoingRequest) setInitiatingWithUser(null);
             }}
           >
             <motion.div
@@ -909,13 +1140,13 @@ function FindPageInner() {
                 type="button"
                 onClick={() => setInitiatingWithUser(null)}
                 disabled={initiatingLoading}
-                className="absolute top-5 right-5 text-[#999] hover:text-[#18252D]"
+                className="absolute top-5 right-5 text-[#999] hover:text-[#18252D] cursor-pointer"
               >
                 <X size={18} />
               </button>
 
               <div className="flex items-center gap-3 mb-4">
-                <div className="w-12 h-12 rounded-2xl bg-[#C47D68]/15 text-[#C47D68] flex items-center justify-center font-bold text-lg">
+                <div className="w-12 h-12 rounded-2xl bg-[#C47D68]/15 text-[#C47D68] flex items-center justify-center font-bold text-lg overflow-hidden">
                   {initiatingWithUser.avatarUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -932,71 +1163,122 @@ function FindPageInner() {
                     Talk with {initiatingWithUser.displayName}
                   </h3>
                   <p className="text-xs text-[#6B6B6B]">
-                    Primary tongue: {initiatingWithUser.preferredLanguage || "Hindi"}
+                    Primary tongue: {getLanguageDisplayName(initiatingWithUser.preferredLanguage)}
                   </p>
                 </div>
               </div>
 
-              <p className="text-xs text-[#6B6B6B] mb-4 font-serif">
-                Pick a conversation realm to kick off this encounter. Both of you will be routed to the conversation room immediately.
-              </p>
+              {activeOutgoingRequest ? (
+                <div className="py-4 space-y-4">
+                  <div className="bg-[#F7F5F0] border border-[#E6E2DA] rounded-2xl p-5 text-center space-y-3">
+                    <div className="w-10 h-10 mx-auto rounded-full border-2 border-[#C47D68] border-t-transparent animate-spin" />
+                    <div>
+                      <p className="font-display font-bold text-base text-[#18252D]">
+                        Waiting for {initiatingWithUser.displayName}
+                      </p>
+                      <p className="text-xs text-[#6B6B6B] font-serif mt-1">
+                        Request sent for <strong>{activeOutgoingRequest.topic}</strong>. You will enter the room automatically as soon as they accept.
+                      </p>
+                    </div>
+                  </div>
 
-              {/* Topic Selector Grid */}
-              <div className="grid grid-cols-2 gap-2 mb-6 max-h-56 overflow-y-auto pr-1">
-                {TOPICS.map((topic) => {
-                  const isSelected = chosenTopicId === topic.id;
-                  return (
-                    <button
-                      key={topic.id}
-                      type="button"
-                      onClick={() => setChosenTopicId(topic.id)}
-                      className={`p-3 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
-                        isSelected
-                          ? "bg-[#C47D68]/15 border-[#C47D68] ring-1 ring-[#C47D68]"
-                          : "bg-[#F7F5F0] border-[#E6E2DA] hover:border-[#18252D]/30"
-                      }`}
-                    >
-                      <TopicIcon topicId={topic.id} size={16} className={isSelected ? "text-[#C47D68]" : "text-[#6B6B6B]"} />
-                      <span className={`text-xs font-semibold leading-tight ${isSelected ? "text-[#C47D68]" : "text-[#18252D]"}`}>
-                        {topic.title}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {initiateError && (
-                <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-600 flex items-center gap-2">
-                  <AlertCircle size={14} className="flex-shrink-0" />
-                  <span>{initiateError}</span>
-                </div>
-              )}
-
-              <div className="flex gap-3">
-                <button
-                  type="button"
-                  disabled={initiatingLoading}
-                  onClick={() => setInitiatingWithUser(null)}
-                  className="flex-1 py-3 border border-[#E6E2DA] bg-[#F7F5F0] text-[#18252D] rounded-xl text-xs font-semibold hover:bg-[#E6E2DA] transition"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={initiatingLoading}
-                  onClick={handleStartDirectConversation}
-                  className="flex-1 py-3 bg-[#18252D] text-white rounded-xl text-xs font-bold hover:bg-[#C47D68] transition flex items-center justify-center gap-2 shadow-sm"
-                >
-                  {initiatingLoading ? (
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  ) : (
-                    <>
-                      <span>Begin Conversation</span>
-                      <ArrowRight size={14} />
-                    </>
+                  {initiateError && (
+                    <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-600 flex items-center gap-2">
+                      <AlertCircle size={14} className="flex-shrink-0" />
+                      <span>{initiateError}</span>
+                    </div>
                   )}
-                </button>
-              </div>
+
+                  <div className="flex gap-3">
+                    <button
+                      type="button"
+                      disabled={initiatingLoading}
+                      onClick={handleCancelOutgoingRequest}
+                      className="flex-1 py-3 border border-red-200 bg-red-50 text-red-700 rounded-xl text-xs font-bold hover:bg-red-100 transition cursor-pointer"
+                    >
+                      {initiatingLoading ? "Cancelling..." : "Cancel Request"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={initiatingLoading}
+                      onClick={() => setInitiatingWithUser(null)}
+                      className="flex-1 py-3 border border-[#E6E2DA] bg-[#F7F5F0] text-[#18252D] rounded-xl text-xs font-semibold hover:bg-[#E6E2DA] transition cursor-pointer"
+                    >
+                      Keep Browsing
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <p className="text-xs text-[#6B6B6B] mb-4 font-serif">
+                    Pick a conversation realm and send an invitation. Once {initiatingWithUser.displayName} accepts, you will both enter the room together.
+                  </p>
+
+                  {/* Topic Selector Grid */}
+                  <div className="grid grid-cols-2 gap-2 mb-6 max-h-56 overflow-y-auto pr-1">
+                    {TOPICS.map((topic) => {
+                      const isSelected = chosenTopicId === topic.id;
+                      return (
+                        <button
+                          key={topic.id}
+                          type="button"
+                          onClick={() => setChosenTopicId(topic.id)}
+                          className={`p-3 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                            isSelected
+                              ? "bg-[#C47D68]/15 border-[#C47D68] ring-1 ring-[#C47D68]"
+                              : "bg-[#F7F5F0] border-[#E6E2DA] hover:border-[#18252D]/30"
+                          }`}
+                        >
+                          <TopicIcon topicId={topic.id} size={16} className={isSelected ? "text-[#C47D68]" : "text-[#6B6B6B]"} />
+                          <span className={`text-xs font-semibold leading-tight ${isSelected ? "text-[#C47D68]" : "text-[#18252D]"}`}>
+                            {topic.title}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {requestNotice && (
+                    <div className="mb-4 p-3 bg-[#E6A15C]/15 border border-[#E6A15C]/40 rounded-xl text-xs text-[#8A531E] flex items-center gap-2">
+                      <AlertCircle size={14} className="flex-shrink-0" />
+                      <span>{requestNotice}</span>
+                    </div>
+                  )}
+
+                  {initiateError && (
+                    <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-600 flex items-center gap-2">
+                      <AlertCircle size={14} className="flex-shrink-0" />
+                      <span>{initiateError}</span>
+                    </div>
+                  )}
+
+                  <div className="flex gap-3">
+                    <button
+                      type="button"
+                      disabled={initiatingLoading}
+                      onClick={() => setInitiatingWithUser(null)}
+                      className="flex-1 py-3 border border-[#E6E2DA] bg-[#F7F5F0] text-[#18252D] rounded-xl text-xs font-semibold hover:bg-[#E6E2DA] transition cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={initiatingLoading}
+                      onClick={handleStartDirectConversation}
+                      className="flex-1 py-3 bg-[#18252D] text-white rounded-xl text-xs font-bold hover:bg-[#C47D68] transition flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                    >
+                      {initiatingLoading ? (
+                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      ) : (
+                        <>
+                          <span>Send Request</span>
+                          <ArrowRight size={14} />
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </>
+              )}
             </motion.div>
           </motion.div>
         )}
@@ -1180,6 +1462,13 @@ function FindPageInner() {
               </div>
 
               {/* Actions */}
+              {radarNoMatchMsg && (
+                <div className="p-4 bg-[#E6A15C]/15 border border-[#E6A15C]/40 rounded-2xl text-xs text-[#8A531E] flex items-center gap-2">
+                  <AlertCircle size={15} className="flex-shrink-0" />
+                  <span>{radarNoMatchMsg}</span>
+                </div>
+              )}
+
               <div className="pt-4 border-t border-[#E6E2DA] flex flex-col sm:flex-row gap-4">
                 <motion.button
                   whileHover={{ scale: 1.01 }}
@@ -1272,63 +1561,86 @@ function FindPageInner() {
           )}
 
           {/* 3. MATCHED RESULT SCREEN */}
-          {screen === "matched" && match && (
-            <motion.div
-              key="matched"
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0 }}
-              className="max-w-md mx-auto py-8 text-center space-y-6"
-            >
-              <div className="w-24 h-24 mx-auto rounded-3xl overflow-hidden ring-4 ring-[#C47D68]/20 shadow-xl">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={match.avatarUrl} alt={match.displayName} className="w-full h-full object-cover" />
-              </div>
-
-              <div>
-                <span className="text-xs font-bold uppercase tracking-wider text-[#C47D68]">
-                  Partner Found
-                </span>
-                <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#18252D] mt-1">
-                  {match.displayName}
-                </h2>
-                <p className="text-xs text-[#6B6B6B] mt-0.5">
-                  {match.state} · Native language: {match.preferredLanguage}
-                </p>
-              </div>
-
-              <div className="bg-white border border-[#E6E2DA] rounded-2xl p-5 text-left shadow-xs">
-                <p className="text-xs text-[#6B6B6B] font-serif italic mb-3">
-                  &ldquo;{match.bio}&rdquo;
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {match.interests.map((interest) => (
-                    <span key={interest} className="text-[10px] bg-[#F7F5F0] text-[#18252D] px-2.5 py-1 rounded-lg font-medium">
-                      #{interest}
-                    </span>
-                  ))}
+          {screen === "matched" && (radarRealMatch || (isDemoSession && match)) && (() => {
+            const displayMatch = !isDemoSession && radarRealMatch
+              ? {
+                  displayName: radarRealMatch.displayName,
+                  avatarUrl: radarRealMatch.avatarUrl,
+                  location: radarRealMatch.state || radarRealMatch.region || "India",
+                  lang: getLanguageDisplayName(radarRealMatch.preferredLanguage),
+                  bio: "Online and available for a conversation.",
+                  interests: radarRealMatch.interests || [],
+                }
+              : {
+                  displayName: match!.displayName,
+                  avatarUrl: match!.avatarUrl,
+                  location: match!.state,
+                  lang: match!.preferredLanguage,
+                  bio: match!.bio,
+                  interests: match!.interests,
+                };
+            return (
+              <motion.div
+                key="matched"
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0 }}
+                className="max-w-md mx-auto py-8 text-center space-y-6"
+              >
+                <div className="w-24 h-24 mx-auto rounded-3xl overflow-hidden ring-4 ring-[#C47D68]/20 shadow-xl bg-[#18252D] text-white flex items-center justify-center font-bold text-2xl">
+                  {displayMatch.avatarUrl ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img src={displayMatch.avatarUrl} alt={displayMatch.displayName} className="w-full h-full object-cover" />
+                  ) : (
+                    displayMatch.displayName.slice(0, 1)
+                  )}
                 </div>
-              </div>
 
-              <div className="flex flex-col gap-3">
-                <button
-                  type="button"
-                  onClick={startTalking}
-                  className="w-full py-4 rounded-2xl bg-[#18252D] text-white font-bold text-sm hover:bg-[#C47D68] transition-colors flex items-center justify-center gap-2 shadow-lg"
-                >
-                  <span>Enter Conversation Room</span>
-                  <ArrowRight size={16} />
-                </button>
-                <button
-                  type="button"
-                  onClick={tryAnother}
-                  className="text-xs text-[#6B6B6B] hover:text-[#18252D] transition-colors py-2"
-                >
-                  Try someone else
-                </button>
-              </div>
-            </motion.div>
-          )}
+                <div>
+                  <span className="text-xs font-bold uppercase tracking-wider text-[#C47D68]">
+                    Partner Found
+                  </span>
+                  <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#18252D] mt-1">
+                    {displayMatch.displayName}
+                  </h2>
+                  <p className="text-xs text-[#6B6B6B] mt-0.5">
+                    {displayMatch.location} · Native language: {displayMatch.lang}
+                  </p>
+                </div>
+
+                <div className="bg-white border border-[#E6E2DA] rounded-2xl p-5 text-left shadow-xs">
+                  <p className="text-xs text-[#6B6B6B] font-serif italic mb-3">
+                    &ldquo;{displayMatch.bio}&rdquo;
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {displayMatch.interests.map((interest) => (
+                      <span key={interest} className="text-[10px] bg-[#F7F5F0] text-[#18252D] px-2.5 py-1 rounded-lg font-medium">
+                        #{interest}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-3">
+                  <button
+                    type="button"
+                    onClick={startTalking}
+                    className="w-full py-4 rounded-2xl bg-[#18252D] text-white font-bold text-sm hover:bg-[#C47D68] transition-colors flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                  >
+                    <span>{isDemoSession ? "Enter Conversation Room" : "Send Conversation Request"}</span>
+                    <ArrowRight size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={tryAnother}
+                    className="text-xs text-[#6B6B6B] hover:text-[#18252D] transition-colors py-2 cursor-pointer"
+                  >
+                    Try someone else
+                  </button>
+                </div>
+              </motion.div>
+            );
+          })()}
         </AnimatePresence>
       )}
     </div>

@@ -17,9 +17,11 @@ import {
   Sparkles,
   ArrowRight,
 } from "lucide-react";
-import { authService } from "@/services/authService";
+import { authService, isDemoUserId } from "@/services/authService";
 import { presenceService } from "@/services/presenceService";
-import type { AuthUser, ConversationInvitePayload } from "@/types";
+import { conversationService } from "@/services/conversationService";
+import { LANGUAGES } from "@/data/languages";
+import type { AuthUser, ConversationRequest, Conversation } from "@/types";
 
 const NAV_ITEMS = [
   { href: "/app", label: "Home", icon: Home },
@@ -35,45 +37,121 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [hydrated, setHydrated] = useState(false);
-  const [incomingInvite, setIncomingInvite] = useState<ConversationInvitePayload | null>(null);
+  const [incomingRequest, setIncomingRequest] = useState<ConversationRequest | null>(null);
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteError, setInviteError] = useState("");
+  const [activeConv, setActiveConv] = useState<Conversation | null>(null);
 
   useEffect(() => {
-    setHydrated(true);
-    const u = authService.getCurrentUser();
-    if (!u) {
-      router.replace("/login");
-      return;
-    }
-    setUser(u);
-    if (!u.profile?.isOnboarded) {
-      router.replace("/onboarding");
-      return;
-    }
+    let mounted = true;
+    let unsubRequests: (() => void) | undefined;
 
-    // Initialize Realtime Presence tracking
-    presenceService.init(u);
+    const bootstrap = async () => {
+      setHydrated(true);
+      const u = await authService.refreshSession();
+      if (!mounted) return;
 
-    // Listen for incoming conversation invitations
-    const unsubInvite = presenceService.onConversationInvite((invite) => {
-      // If already in a room, ignore; otherwise prompt user
-      if (!window.location.pathname.startsWith("/app/room")) {
-        setIncomingInvite(invite);
+      if (!u) {
+        await presenceService.cleanup();
+        router.replace("/login");
+        return;
+      }
+
+      setUser(u);
+
+      if (!isDemoUserId(u.id)) {
+        await presenceService.init(u);
+
+        // Check if user already has pending requests (survives page refresh)
+        const { incoming } = await conversationService.getPendingRequests(u.id);
+        if (mounted && incoming.length > 0 && !window.location.pathname.startsWith("/app/room")) {
+          setIncomingRequest(incoming[0]);
+        }
+
+        // Subscribe to real-time request notifications (both as recipient and requester)
+        unsubRequests = conversationService.subscribeToRequests(u.id, {
+          onIncomingRequest: (req) => {
+            if (!window.location.pathname.startsWith("/app/room")) {
+              setInviteError("");
+              setIncomingRequest(req);
+            }
+          },
+          onRequestUpdated: (req) => {
+            // If current incoming popup was cancelled/expired/handled elsewhere, dismiss it
+            setIncomingRequest((curr) =>
+              curr && curr.id === req.id && req.status !== "pending" ? null : curr
+            );
+
+            // If our outgoing request was accepted, update availability & enter room
+            if (req.requesterId === u.id && req.status === "accepted" && req.conversationId) {
+              presenceService.setAvailability("busy", req.conversationId);
+              router.push(`/app/room?id=${req.conversationId}`);
+            }
+          },
+        });
+      }
+    };
+
+    bootstrap();
+
+    const authSub = authService.onAuthStateChange((updated) => {
+      if (!mounted) return;
+      if (!updated) {
+        presenceService.cleanup();
+        setUser(null);
+        router.replace("/login");
+      } else {
+        setUser(updated);
+        if (!isDemoUserId(updated.id)) {
+          presenceService.updateUserProfile(updated);
+        }
       }
     });
 
+    const handleProfileUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<AuthUser>).detail;
+      if (detail && mounted) {
+        setUser(detail);
+        if (!isDemoUserId(detail.id)) {
+          presenceService.updateUserProfile(detail);
+        }
+      }
+    };
+    window.addEventListener("baatchit:profile-updated", handleProfileUpdated);
+
     return () => {
-      unsubInvite();
+      mounted = false;
+      unsubRequests?.();
+      authSub.unsubscribe();
+      window.removeEventListener("baatchit:profile-updated", handleProfileUpdated);
     };
   }, [router]);
 
-  // Handle route changes for availability
+  // Reconcile availability with authoritative active conversation state on navigation
   useEffect(() => {
-    if (!user) return;
-    if (pathname?.startsWith("/app/room")) {
-      // Room component will manage room-specific conversation id
-    } else {
-      presenceService.setAvailability("available");
-    }
+    if (!user || isDemoUserId(user.id)) return;
+    let active = true;
+
+    const reconcileAvailability = async () => {
+      if (pathname?.startsWith("/app/room")) {
+        setActiveConv(null);
+        return;
+      }
+      const ongoing = await conversationService.getActiveConversation(user.id);
+      if (!active) return;
+      if (ongoing) {
+        setActiveConv(ongoing);
+        await presenceService.setAvailability("busy", ongoing.id);
+      } else {
+        setActiveConv(null);
+        await presenceService.setAvailability("available");
+      }
+    };
+
+    reconcileAvailability();
+    return () => {
+      active = false;
+    };
   }, [pathname, user]);
 
   const handleSignOut = async () => {
@@ -82,15 +160,43 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     router.push("/login");
   };
 
-  const handleAcceptInvite = () => {
-    if (!incomingInvite) return;
-    const convId = incomingInvite.conversationId;
-    setIncomingInvite(null);
-    router.push(`/app/room?id=${convId}`);
+  const handleAcceptInvite = async () => {
+    if (!incomingRequest || inviteLoading) return;
+    setInviteLoading(true);
+    setInviteError("");
+    try {
+      const updated = await conversationService.respondToRequest(incomingRequest.id, "accept");
+      setIncomingRequest(null);
+      if (updated.conversationId) {
+        router.push(`/app/room?id=${updated.conversationId}`);
+      }
+    } catch (err: unknown) {
+      setInviteError(err instanceof Error ? err.message : "Could not join conversation.");
+    } finally {
+      setInviteLoading(false);
+    }
   };
 
-  const handleDeclineInvite = () => {
-    setIncomingInvite(null);
+  const handleDeclineInvite = async () => {
+    if (!incomingRequest || inviteLoading) return;
+    setInviteLoading(true);
+    try {
+      await conversationService.respondToRequest(incomingRequest.id, "decline");
+      setIncomingRequest(null);
+      setInviteError("");
+    } catch (err: unknown) {
+      setInviteError(err instanceof Error ? err.message : "Could not decline request.");
+    } finally {
+      setInviteLoading(false);
+    }
+  };
+
+  const getLangName = (code?: string) => {
+    if (!code) return "Hindi";
+    const found = LANGUAGES.find(
+      (l) => l.code.toLowerCase() === code.toLowerCase() || l.name.toLowerCase() === code.toLowerCase()
+    );
+    return found ? found.name : code;
   };
 
   if (!hydrated || !user) {
@@ -107,7 +213,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen bg-[#F7F5F0] text-[#18252D]">
       {/* Incoming Conversation Invite Modal / Banner */}
       <AnimatePresence>
-        {incomingInvite && (
+        {incomingRequest && (
           <motion.div
             initial={{ opacity: 0, y: -40, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -117,34 +223,39 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             <div className="bg-[#18252D] text-white p-5 rounded-2xl shadow-2xl border border-white/10 flex flex-col gap-3 backdrop-blur-md">
               <div className="flex items-start justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-[#C47D68] text-white flex items-center justify-center font-bold text-sm shadow">
-                    {incomingInvite.initiatorAvatar ? (
+                  <div className="w-10 h-10 rounded-full bg-[#C47D68] text-white flex items-center justify-center font-bold text-sm shadow overflow-hidden">
+                    {incomingRequest.requesterAvatar ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={incomingInvite.initiatorAvatar}
+                        src={incomingRequest.requesterAvatar}
                         alt=""
                         className="w-full h-full rounded-full object-cover"
                       />
                     ) : (
-                      incomingInvite.initiatorName.slice(0, 1)
+                      (incomingRequest.requesterName || "B").slice(0, 1)
                     )}
                   </div>
                   <div>
                     <div className="flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-[#8B9E82] animate-ping" />
                       <p className="text-xs font-semibold text-[#8B9E82] uppercase tracking-wider">
-                        Conversation Invitation
+                        Conversation Request
                       </p>
                     </div>
                     <h4 className="font-display font-bold text-base text-white">
-                      {incomingInvite.initiatorName}
+                      {incomingRequest.requesterName || "Baatchit Member"}
                     </h4>
+                    <p className="text-[11px] text-white/60">
+                      {getLangName(incomingRequest.requesterLanguage)}
+                      {incomingRequest.requesterRegion ? ` · ${incomingRequest.requesterRegion}` : ""}
+                    </p>
                   </div>
                 </div>
                 <button
                   type="button"
+                  disabled={inviteLoading}
                   onClick={handleDeclineInvite}
-                  className="text-white/50 hover:text-white transition-colors text-xs"
+                  className="text-white/50 hover:text-white transition-colors text-xs cursor-pointer"
                 >
                   <X size={18} />
                 </button>
@@ -152,30 +263,57 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
               <div className="bg-white/5 rounded-xl p-3 border border-white/10 text-xs text-white/80">
                 <span className="text-[#C47D68] font-semibold">Topic: </span>
-                <span>{incomingInvite.topicTitle}</span>
+                <span>{incomingRequest.topic}</span>
               </div>
+
+              {inviteError && (
+                <p className="text-xs text-red-300 bg-red-900/30 border border-red-500/30 rounded-lg px-3 py-2">
+                  {inviteError}
+                </p>
+              )}
 
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
+                  disabled={inviteLoading}
                   onClick={handleDeclineInvite}
-                  className="flex-1 py-2.5 rounded-xl border border-white/20 text-white/70 hover:text-white text-xs font-medium hover:bg-white/5 transition"
+                  className="flex-1 py-2.5 rounded-xl border border-white/20 text-white/70 hover:text-white text-xs font-medium hover:bg-white/5 transition cursor-pointer disabled:opacity-50"
                 >
                   Decline
                 </button>
                 <button
                   type="button"
+                  disabled={inviteLoading}
                   onClick={handleAcceptInvite}
-                  className="flex-1 py-2.5 rounded-xl bg-[#C47D68] hover:bg-[#b56e5a] text-white text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-md"
+                  className="flex-1 py-2.5 rounded-xl bg-[#C47D68] hover:bg-[#b56e5a] text-white text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-md cursor-pointer disabled:opacity-50"
                 >
-                  <span>Join Conversation</span>
-                  <ArrowRight size={14} />
+                  <span>{inviteLoading ? "Joining..." : "Accept & Join"}</span>
+                  {!inviteLoading && <ArrowRight size={14} />}
                 </button>
               </div>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Active Conversation Return Banner when browsing outside room */}
+      {!isRoom && activeConv && (
+        <div className="md:ml-16 lg:ml-64 bg-[#18252D] text-white px-4 py-2.5 flex items-center justify-between text-xs border-b border-white/10">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-[#E6A15C] animate-pulse" />
+            <span>
+              You are in an active conversation with <strong>{activeConv.participantName}</strong> ({activeConv.topic})
+            </span>
+          </div>
+          <Link
+            href={`/app/room?id=${activeConv.id}`}
+            className="px-3 py-1 rounded-lg bg-[#C47D68] text-white font-bold hover:bg-[#b56e5a] transition-colors flex items-center gap-1"
+          >
+            <span>Return to Room</span>
+            <ArrowRight size={12} />
+          </Link>
+        </div>
+      )}
       {/* Desktop Sidebar */}
       {!isRoom && (
         <aside className="hidden md:flex flex-col fixed left-0 top-0 h-full w-16 lg:w-64 bg-white border-r border-[#E6E2DA] z-40 shadow-xs">

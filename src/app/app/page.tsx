@@ -15,8 +15,9 @@ import {
   CheckCircle2,
   Users,
 } from "lucide-react";
-import { authService } from "@/services/authService";
+import { authService, isDemoUserId } from "@/services/authService";
 import { conversationService } from "@/services/conversationService";
+import { presenceService } from "@/services/presenceService";
 import { TOPICS } from "@/data/topics";
 import { ATMOSPHERIC_MEDIA } from "@/data/mediaAssets";
 import MediaDisplay from "@/components/MediaDisplay";
@@ -64,19 +65,37 @@ export default function AppHomePage() {
   const router = useRouter();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [recentConversations, setRecentConversations] = useState<Conversation[]>([]);
-  const [dailyPrompt, setDailyPrompt] = useState(DAILY_PROMPTS[0]);
+  const [onlineCount, setOnlineCount] = useState<number>(0);
+  const [dailyPrompt] = useState<string>(
+    () => DAILY_PROMPTS[new Date().getDate() % DAILY_PROMPTS.length]
+  );
   const [snippetIndex, setSnippetIndex] = useState(0);
 
   useEffect(() => {
-    setUser(authService.getCurrentUser());
-    conversationService.getAll().then((all) => setRecentConversations(all.slice(0, 3)));
-    const idx = new Date().getDate() % DAILY_PROMPTS.length;
-    setDailyPrompt(DAILY_PROMPTS[idx]);
+    let active = true;
+    const loadHome = async () => {
+      const u = await authService.refreshSession();
+      if (!active) return;
+      setUser(u);
+      const all = await conversationService.getAll(u?.id);
+      if (active) {
+        setRecentConversations(all.slice(0, 3));
+      }
+    };
+    loadHome();
+
+    const unsubPresence = presenceService.onPresenceChange((users) => {
+      if (active) setOnlineCount(users.length);
+    });
 
     const interval = setInterval(() => {
       setSnippetIndex((prev) => (prev + 1) % MULTILINGUAL_SNIPPETS.length);
     }, 6500);
-    return () => clearInterval(interval);
+    return () => {
+      active = false;
+      unsubPresence();
+      clearInterval(interval);
+    };
   }, []);
 
   const firstName = user?.profile?.displayName?.split(" ")[0] ?? "Friend";
@@ -112,7 +131,11 @@ export default function AppHomePage() {
 
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/80 border border-[#E6E2DA] shadow-sm text-xs font-medium text-[#18252D]/80 self-start sm:self-auto">
           <Users size={14} className="text-[#C47D68]" />
-          <span><strong className="text-[#18252D]">2,480</strong> people active across 22 languages</span>
+          {isDemoUserId(user?.id) ? (
+            <span><strong className="text-[#18252D]">Demo Mode</strong> · simulated community</span>
+          ) : (
+            <span><strong className="text-[#18252D]">{onlineCount}</strong> {onlineCount === 1 ? "person" : "people"} online right now</span>
+          )}
         </div>
       </motion.div>
 
@@ -418,12 +441,18 @@ export default function AppHomePage() {
               <Link key={conv.id} href={`/app/room?id=${conv.id}`} className="block py-3.5 group">
                 <div className="flex items-center gap-4">
                   <div className="relative flex-shrink-0">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={conv.participantAvatar}
-                      alt={conv.participantName}
-                      className="w-12 h-12 rounded-full object-cover ring-2 ring-[#E6E2DA] group-hover:ring-[#C47D68] transition-all"
-                    />
+                    {conv.participantAvatar ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={conv.participantAvatar}
+                        alt={conv.participantName}
+                        className="w-12 h-12 rounded-full object-cover ring-2 ring-[#E6E2DA] group-hover:ring-[#C47D68] transition-all"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-full bg-[#18252D] text-white flex items-center justify-center font-bold text-sm ring-2 ring-[#E6E2DA] group-hover:ring-[#C47D68] transition-all">
+                        {conv.participantName.slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
                     {conv.unreadCount > 0 && (
                       <span className="absolute -top-1 -right-1 w-5 h-5 bg-[#C47D68] rounded-full text-white text-[11px] font-bold flex items-center justify-center shadow">
                         {conv.unreadCount}

@@ -16,9 +16,29 @@ type PresenceListener = (users: UserPresenceState[]) => void;
 type InviteListener = (invite: ConversationInvitePayload) => void;
 type StatusListener = (status: string) => void;
 
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const STALE_PRESENCE_MS = 90_000;
+
+function isDemoOrLocal(userId?: string | null): boolean {
+  if (!userId) return true;
+  return userId.startsWith("demo-") || userId.startsWith("local-");
+}
+
+function isPresenceFresh(entry: UserPresenceState, nowMs: number): boolean {
+  const ts = entry.lastSeenAt || entry.onlineAt;
+  if (!ts) return true;
+  const parsed = Date.parse(ts);
+  if (Number.isNaN(parsed)) return true;
+  return nowMs - parsed <= STALE_PRESENCE_MS;
+}
+
 class PresenceService {
   private channel: RealtimeChannel | null = null;
   private currentUser: AuthUser | null = null;
+  private sessionId: string =
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   private currentAvailability: UserAvailability = "available";
   private currentConversationId?: string;
   private presenceListeners: Set<PresenceListener> = new Set();
@@ -27,17 +47,23 @@ class PresenceService {
   private isConnected = false;
   private subscriptionStatus = "DISCONNECTED";
   private visibilityHandler: (() => void) | null = null;
+  private beforeUnloadHandler: (() => void) | null = null;
+  private pageHideHandler: (() => void) | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private stalePruneTimer: ReturnType<typeof setInterval> | null = null;
 
-  /** Initialize presence tracking for authenticated user */
+  /** Initialize presence tracking for authenticated Supabase user */
   async init(user: AuthUser) {
-    if (!isSupabaseConfigured() || !user || !user.id) {
+    if (!isSupabaseConfigured() || !user || isDemoOrLocal(user.id)) {
       return;
     }
 
     // If already tracking this user on the active channel, just update state
     if (this.channel && this.currentUser?.id === user.id) {
       this.currentUser = user;
-      await this.syncTrack();
+      if (this.isConnected) {
+        await this.syncTrack();
+      }
       return;
     }
 
@@ -71,7 +97,7 @@ class PresenceService {
         this.notifyPresenceChange();
       });
 
-    // Listen to real-time conversation invitation broadcasts (supporting both naming formats)
+    // Listen to real-time conversation invitation broadcasts (legacy compatibility)
     const handleInviteEvent = (event: { payload: ConversationInvitePayload }) => {
       const payload = event.payload;
       if (payload && payload.targetUserId === this.currentUser?.id) {
@@ -96,12 +122,14 @@ class PresenceService {
       if (status === "SUBSCRIBED") {
         this.isConnected = true;
         await this.syncTrack();
+        this.startHeartbeat();
       } else if (status === "CLOSED" || status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         this.isConnected = false;
+        this.stopHeartbeat();
       }
     });
 
-    // Handle tab visibility to ensure presence remains accurate
+    // Handle tab visibility and unload to ensure stale presence is prevented
     if (typeof window !== "undefined") {
       this.visibilityHandler = () => {
         if (document.visibilityState === "visible" && this.isConnected) {
@@ -110,18 +138,62 @@ class PresenceService {
           );
         }
       };
-      document.addEventListener("visibilitychange", this.visibilityHandler);
-      window.addEventListener("beforeunload", () => {
+      this.beforeUnloadHandler = () => {
         this.cleanupSync();
-      });
+      };
+      this.pageHideHandler = () => {
+        this.cleanupSync();
+      };
+
+      document.addEventListener("visibilitychange", this.visibilityHandler);
+      window.addEventListener("beforeunload", this.beforeUnloadHandler);
+      window.addEventListener("pagehide", this.pageHideHandler);
+    }
+  }
+
+  private startHeartbeat() {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.isConnected && this.channel && this.currentUser) {
+        this.syncTrack().catch(() => {});
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+
+    // Periodically notify listeners so stale entries expire out of UI even without new events
+    this.stalePruneTimer = setInterval(() => {
+      if (this.channel && this.presenceListeners.size > 0) {
+        this.notifyPresenceChange();
+      }
+    }, 30_000);
+  }
+
+  private stopHeartbeat() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.stalePruneTimer) {
+      clearInterval(this.stalePruneTimer);
+      this.stalePruneTimer = null;
+    }
+  }
+
+  /** Update cached user profile and re-track */
+  async updateUserProfile(user: AuthUser) {
+    if (isDemoOrLocal(user.id)) return;
+    this.currentUser = user;
+    if (this.isConnected) {
+      await this.syncTrack();
     }
   }
 
   /** Build safe presence payload (no email, passwords or private settings) */
   private getPayload(): UserPresenceState {
     const profile = this.currentUser?.profile;
+    const now = new Date().toISOString();
     return {
       userId: this.currentUser?.id || "",
+      sessionId: this.sessionId,
       displayName: profile?.displayName || "Baatchit Member",
       avatarUrl: profile?.avatarUrl || undefined,
       preferredLanguage: profile?.preferredLanguage || "en",
@@ -131,7 +203,8 @@ class PresenceService {
       state: profile?.state || undefined,
       availability: this.currentAvailability,
       currentConversationId: this.currentConversationId,
-      onlineAt: new Date().toISOString(),
+      onlineAt: now,
+      lastSeenAt: now,
     };
   }
 
@@ -152,7 +225,7 @@ class PresenceService {
     conversationId?: string
   ) {
     this.currentAvailability = availability;
-    this.currentConversationId = conversationId;
+    this.currentConversationId = availability === "busy" ? conversationId : undefined;
     if (this.isConnected) {
       await this.syncTrack();
     }
@@ -161,6 +234,34 @@ class PresenceService {
   /** Get current availability */
   getAvailability(): UserAvailability {
     return this.currentAvailability;
+  }
+
+  /**
+   * Merge multi-tab presence entries for a user key.
+   * Filters out stale sessions and ensures "busy" in any active tab takes precedence.
+   */
+  private mergePresences(presences: UserPresenceState[], nowMs: number): UserPresenceState | null {
+    const fresh = presences.filter((p) => p && p.userId && isPresenceFresh(p, nowMs));
+    if (fresh.length === 0) return null;
+
+    // Sort newest first by lastSeenAt / onlineAt
+    const sorted = [...fresh].sort((a, b) => {
+      const ta = Date.parse(a.lastSeenAt || a.onlineAt || "") || 0;
+      const tb = Date.parse(b.lastSeenAt || b.onlineAt || "") || 0;
+      return tb - ta;
+    });
+
+    const latest = sorted[0];
+    const busyEntry = sorted.find((p) => p.availability === "busy");
+    if (busyEntry) {
+      return {
+        ...latest,
+        availability: "busy",
+        currentConversationId: busyEntry.currentConversationId || latest.currentConversationId,
+      };
+    }
+
+    return latest;
   }
 
   /**
@@ -173,16 +274,16 @@ class PresenceService {
     const state = this.channel.presenceState<UserPresenceState>();
     const users: UserPresenceState[] = [];
     const currentId = this.currentUser?.id;
+    const nowMs = Date.now();
 
     for (const [key, presences] of Object.entries(state)) {
       if (!includeSelf && currentId && key === currentId) {
         continue;
       }
       if (Array.isArray(presences) && presences.length > 0) {
-        // Take the latest presence record for this user
-        const latest = presences[presences.length - 1];
-        if (latest && latest.userId) {
-          users.push(latest);
+        const merged = this.mergePresences(presences, nowMs);
+        if (merged) {
+          users.push(merged);
         }
       }
     }
@@ -241,24 +342,23 @@ class PresenceService {
     });
   }
 
-  /** Return list of unique online user IDs currently in presence state */
+  /** Return list of unique fresh online user IDs currently in presence state */
   getPresenceKeys(): string[] {
-    if (!this.channel) return [];
-    const state = this.channel.presenceState();
-    return Object.keys(state);
+    return Array.from(this.getPresenceMap().keys());
   }
 
-  /** Return a map of userId -> latest UserPresenceState */
+  /** Return a map of userId -> merged UserPresenceState (excluding stale sessions) */
   getPresenceMap(): Map<string, UserPresenceState> {
     const map = new Map<string, UserPresenceState>();
     if (!this.channel) return map;
 
     const state = this.channel.presenceState<UserPresenceState>();
+    const nowMs = Date.now();
     for (const [key, presences] of Object.entries(state)) {
       if (Array.isArray(presences) && presences.length > 0) {
-        const latest = presences[presences.length - 1];
-        if (latest) {
-          map.set(key, latest);
+        const merged = this.mergePresences(presences, nowMs);
+        if (merged) {
+          map.set(key, merged);
         }
       }
     }
@@ -314,9 +414,21 @@ class PresenceService {
 
   /** Full cleanup on logout or unmount */
   async cleanup() {
-    if (this.visibilityHandler && typeof window !== "undefined") {
-      document.removeEventListener("visibilitychange", this.visibilityHandler);
-      this.visibilityHandler = null;
+    this.stopHeartbeat();
+
+    if (typeof window !== "undefined") {
+      if (this.visibilityHandler) {
+        document.removeEventListener("visibilitychange", this.visibilityHandler);
+        this.visibilityHandler = null;
+      }
+      if (this.beforeUnloadHandler) {
+        window.removeEventListener("beforeunload", this.beforeUnloadHandler);
+        this.beforeUnloadHandler = null;
+      }
+      if (this.pageHideHandler) {
+        window.removeEventListener("pagehide", this.pageHideHandler);
+        this.pageHideHandler = null;
+      }
     }
 
     if (this.channel) {
@@ -331,8 +443,10 @@ class PresenceService {
 
     this.currentUser = null;
     this.isConnected = false;
+    this.subscriptionStatus = "DISCONNECTED";
     this.currentAvailability = "available";
     this.currentConversationId = undefined;
+    this.notifyStatusChange();
     this.presenceListeners.clear();
     this.inviteListeners.clear();
   }

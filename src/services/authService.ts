@@ -22,6 +22,11 @@ function isBrowser() {
   return typeof window !== "undefined";
 }
 
+export function isDemoUserId(userId?: string | null): boolean {
+  if (!userId) return true;
+  return userId.startsWith("demo-") || userId.startsWith("local-");
+}
+
 export const authService = {
   /** Sign in with email and password via Supabase Auth */
   async signIn(email: string, password: string): Promise<AuthUser> {
@@ -66,6 +71,7 @@ export const authService = {
         };
 
         if (isBrowser()) {
+          localStorage.removeItem("baatchit_conversations_v3");
           localStorage.setItem(STORAGE_KEY, JSON.stringify(authUser));
         }
 
@@ -73,7 +79,10 @@ export const authService = {
       }
     }
 
-    // Fallback demo sign in if Supabase not configured or in local demo mode
+    // Fallback demo sign in ONLY when Supabase is not configured
+    if (isSupabaseConfigured()) {
+      throw new Error("Invalid email or password.");
+    }
     if (!isBrowser()) throw new Error("Not in browser");
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored) {
@@ -104,9 +113,9 @@ export const authService = {
       if (data.user) {
         const profile: UserProfile = {
           id: data.user.id,
-          displayName,
-          languagesSpoken: [],
-          languagesUnderstood: [],
+          displayName: displayName.trim() || email.split("@")[0] || "Baatchit Member",
+          languagesSpoken: ["hi"],
+          languagesUnderstood: ["hi"],
           preferredLanguage: "hi",
           interests: [],
           conversationMode: "text",
@@ -115,8 +124,11 @@ export const authService = {
           isOnboarded: false,
         };
 
-        // Initialize profile in Supabase
-        await profileService.updateProfile(data.user.id, profile);
+        // Initialize profile in Supabase with sensible defaults
+        const saved = await profileService.updateProfile(data.user.id, profile);
+        if (!saved) {
+          console.warn("Initial profile sync returned false; DB trigger may still create profile.");
+        }
 
         const authUser: AuthUser = {
           id: data.user.id,
@@ -125,11 +137,16 @@ export const authService = {
         };
 
         if (isBrowser()) {
+          localStorage.removeItem("baatchit_conversations_v3");
           localStorage.setItem(STORAGE_KEY, JSON.stringify(authUser));
         }
 
         return authUser;
       }
+    }
+
+    if (isSupabaseConfigured()) {
+      throw new Error("Could not create account. Please try again.");
     }
 
     // Local fallback sign up
@@ -202,14 +219,23 @@ export const authService = {
 
   /** Asynchronously refresh session from Supabase if active */
   async refreshSession(): Promise<AuthUser | null> {
+    const cached = this.getCurrentUser();
     if (!isSupabaseConfigured()) {
-      return this.getCurrentUser();
+      return cached;
+    }
+
+    // Keep explicit demo user isolated in local demo mode
+    if (cached && isDemoUserId(cached.id)) {
+      return cached;
     }
 
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.user) {
-        return this.getCurrentUser();
+        if (isBrowser()) {
+          localStorage.removeItem(STORAGE_KEY);
+        }
+        return null;
       }
 
       const profile = await profileService.getProfile(session.user.id);
@@ -235,7 +261,7 @@ export const authService = {
       }
       return user;
     } catch {
-      return this.getCurrentUser();
+      return cached;
     }
   },
 
@@ -259,15 +285,19 @@ export const authService = {
     const user = this.getCurrentUser();
     if (!user) throw new Error("Not authenticated");
 
+    // Update remote Supabase profile first if configured and real user
+    if (isSupabaseConfigured() && !isDemoUserId(user.id)) {
+      const ok = await profileService.updateProfile(user.id, profile);
+      if (!ok) {
+        throw new Error("Could not save profile changes to database.");
+      }
+    }
+
     const updated: UserProfile = { ...user.profile!, ...profile };
     const updatedUser: AuthUser = { ...user, profile: updated };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedUser));
 
-    // Also update remote Supabase profile if configured and not local demo-user
-    if (isSupabaseConfigured() && !user.id.startsWith("demo-") && !user.id.startsWith("local-")) {
-      await profileService.updateProfile(user.id, profile);
-    }
-
+    window.dispatchEvent(new CustomEvent("baatchit:profile-updated", { detail: updatedUser }));
     return updated;
   },
 

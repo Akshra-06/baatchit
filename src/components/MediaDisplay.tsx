@@ -1,14 +1,13 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
-import { motion } from "framer-motion";
 
 export interface MediaDisplayProps {
   videoSrc?: string;
   imageSrc: string;
   poster?: string;
   alt: string;
-  aspectRatio?: "16/9" | "4/3" | "1/1" | "3/4" | "4/5" | "21/9" | "auto";
+  aspectRatio?: "16/9" | "4/3" | "3/2" | "1/1" | "3/4" | "4/5" | "2/3" | "21/9" | "auto";
   className?: string;
   overlayGradient?: "none" | "subtle" | "strong" | "bottom";
   hoverZoom?: boolean;
@@ -21,9 +20,11 @@ export interface MediaDisplayProps {
 const ASPECT_RATIO_CLASSES: Record<string, string> = {
   "16/9": "aspect-video",
   "4/3": "aspect-[4/3]",
+  "3/2": "aspect-[3/2]",
   "1/1": "aspect-square",
   "3/4": "aspect-[3/4]",
   "4/5": "aspect-[4/5]",
+  "2/3": "aspect-[2/3]",
   "21/9": "aspect-[21/9]",
   "auto": "",
 };
@@ -96,7 +97,7 @@ export default function MediaDisplay({
         loading={priority ? "eager" : "lazy"}
         onLoad={handleMediaLoaded}
         className={`w-full h-full object-cover transition-transform duration-700 ease-out ${
-          hoverZoom ? "group-hover:scale-105" : ""
+          hoverZoom ? "group-hover:scale-[1.025]" : ""
         } ${hasVideo && isLoaded ? "absolute inset-0 -z-10" : ""}`}
       />
 

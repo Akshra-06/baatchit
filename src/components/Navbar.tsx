@@ -2,14 +2,17 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowRight, Globe, ChevronDown, Menu, X } from "lucide-react";
 
 interface NavbarProps {
-  onOpenModal: () => void;
+  onPrimaryCta: () => void;
+  isAuthenticated?: boolean;
 }
 
-export default function Navbar({ onOpenModal }: NavbarProps) {
+export default function Navbar({ onPrimaryCta, isAuthenticated = false }: NavbarProps) {
+  const pathname = usePathname();
   const [scrolled, setScrolled] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [selectedLang, setSelectedLang] = useState("EN");
@@ -22,10 +25,11 @@ export default function Navbar({ onOpenModal }: NavbarProps) {
   }, []);
 
   const links = [
-    { label: "Explore", href: "#topics" },
-    { label: "How it works", href: "#how-it-works" },
-    { label: "Languages", href: "#languages" },
-    { label: "About", href: "#about" },
+    { label: "Explore", href: "/#topics" },
+    { label: "How it works", href: "/#how-it-works" },
+    { label: "Languages", href: "/#languages" },
+    { label: "About", href: "/about" },
+    { label: "Contact", href: "/contact" },
   ];
 
   const languages = [
@@ -50,24 +54,31 @@ export default function Navbar({ onOpenModal }: NavbarProps) {
     >
       <div className="max-w-[1400px] mx-auto px-6 sm:px-8 lg:px-12 flex items-center justify-between">
         {/* Brand */}
-        <a href="#" className="flex items-center gap-1.5 group">
+        <Link href="/" className="flex items-center gap-1.5 group">
           <span className="font-display font-bold text-[22px] tracking-tight text-[#1A1A1A]">
             Baatchit
           </span>
           <span className="w-2 h-2 rounded-full bg-[#C47D68] group-hover:scale-125 transition-transform duration-300" />
-        </a>
+        </Link>
 
         {/* Center Nav */}
-        <nav className="hidden md:flex items-center gap-8">
-          {links.map((l) => (
-            <a
-              key={l.label}
-              href={l.href}
-              className="text-[13px] text-[#6B6B6B] hover:text-[#1A1A1A] transition-colors duration-200 tracking-wide font-normal"
-            >
-              {l.label}
-            </a>
-          ))}
+        <nav className="hidden md:flex items-center gap-8" aria-label="Primary navigation">
+          {links.map((l) => {
+            const isActive = !l.href.startsWith("/#") && pathname === l.href;
+            return (
+              <Link
+                key={l.label}
+                href={l.href}
+                className={`text-[13px] transition-colors duration-200 tracking-wide ${
+                  isActive
+                    ? "text-[#1A1A1A] font-medium underline underline-offset-8 decoration-[#C47D68] decoration-2"
+                    : "text-[#6B6B6B] hover:text-[#1A1A1A] font-normal"
+                }`}
+              >
+                {l.label}
+              </Link>
+            );
+          })}
         </nav>
 
         {/* Right Actions */}
@@ -114,27 +125,32 @@ export default function Navbar({ onOpenModal }: NavbarProps) {
             </AnimatePresence>
           </div>
 
-          {/* Open App */}
-          <Link
-            href="/login"
-            className="hidden sm:flex items-center gap-1.5 px-4 py-2 rounded-full border border-[#D8D2C8] text-[#1A1A1A] hover:border-[#C47D68] hover:text-[#C47D68] transition-all duration-200 text-[13px] font-medium"
-          >
-            Open app
-          </Link>
+          {!isAuthenticated && (
+            <Link
+              href="/login"
+              className="hidden sm:inline-flex items-center text-[13px] text-[#6B6B6B] hover:text-[#1A1A1A] transition-colors font-medium"
+            >
+              Sign in
+            </Link>
+          )}
 
-          {/* Primary CTA button matching reference */}
+          {/* Primary CTA button */}
           <button
-            onClick={onOpenModal}
+            type="button"
+            onClick={onPrimaryCta}
             className="hidden sm:flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#1A1A1A] text-[#F5F0E8] hover:bg-[#2D2D2D] transition-all duration-300 text-[13px] font-medium group cursor-pointer shadow-sm"
           >
-            <span>Find a conversation</span>
+            <span>Let&apos;s talk</span>
             <ArrowRight className="w-3.5 h-3.5 text-[#C47D68] group-hover:translate-x-0.5 transition-transform duration-200" />
           </button>
 
           {/* Mobile hamburger */}
           <button
+            type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="md:hidden w-8 h-8 rounded-full border border-[#D8D2C8] flex items-center justify-center text-[#1A1A1A]"
+            aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+            aria-expanded={mobileMenuOpen}
+            className="md:hidden w-8 h-8 rounded-full border border-[#D8D2C8] flex items-center justify-center text-[#1A1A1A] cursor-pointer"
           >
             {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
@@ -150,24 +166,39 @@ export default function Navbar({ onOpenModal }: NavbarProps) {
             exit={{ opacity: 0, height: 0 }}
             className="md:hidden bg-[#FAF7F2] border-b border-[#D8D2C8] px-6 py-4 space-y-3"
           >
-            {links.map((l) => (
-              <a
-                key={l.label}
-                href={l.href}
+            {links.map((l) => {
+              const isActive = !l.href.startsWith("/#") && pathname === l.href;
+              return (
+                <Link
+                  key={l.label}
+                  href={l.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`block text-sm py-1 font-medium ${
+                    isActive ? "text-[#C47D68]" : "text-[#1A1A1A]"
+                  }`}
+                >
+                  {l.label}
+                </Link>
+              );
+            })}
+            {!isAuthenticated && (
+              <Link
+                href="/login"
                 onClick={() => setMobileMenuOpen(false)}
-                className="block text-sm text-[#1A1A1A] py-1 font-medium"
+                className="block text-sm text-[#6B6B6B] hover:text-[#1A1A1A] py-1 font-medium"
               >
-                {l.label}
-              </a>
-            ))}
+                Sign in
+              </Link>
+            )}
             <button
+              type="button"
               onClick={() => {
                 setMobileMenuOpen(false);
-                onOpenModal();
+                onPrimaryCta();
               }}
-              className="w-full mt-2 py-2.5 rounded-full bg-[#1A1A1A] text-[#F5F0E8] text-xs font-medium flex items-center justify-center gap-2"
+              className="w-full mt-2 py-2.5 rounded-full bg-[#1A1A1A] text-[#F5F0E8] text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
             >
-              <span>Find a conversation</span>
+              <span>Let&apos;s talk</span>
               <ArrowRight className="w-3 h-3 text-[#C47D68]" />
             </button>
           </motion.div>

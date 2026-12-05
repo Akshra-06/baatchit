@@ -5,9 +5,19 @@ import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { Search, MessageCircle, Clock, ArrowRight } from "lucide-react";
 import { conversationService } from "@/services/conversationService";
+import { authService } from "@/services/authService";
 import { TOPICS } from "@/data/topics";
+import { LANGUAGES } from "@/data/languages";
 import TopicIcon from "@/components/TopicIcon";
 import type { Conversation } from "@/types";
+
+function getLangDisplayName(codeOrName: string | undefined): string {
+  if (!codeOrName) return "Hindi";
+  const found = LANGUAGES.find(
+    (l) => l.code.toLowerCase() === codeOrName.toLowerCase() || l.name.toLowerCase() === codeOrName.toLowerCase()
+  );
+  return found ? found.name : codeOrName;
+}
 
 type Filter = "all" | "unread" | "active" | "ended";
 
@@ -23,11 +33,24 @@ function timeAgo(iso: string) {
 
 export default function ConversationsPage() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
 
   useEffect(() => {
-    conversationService.getAll().then(setConversations);
+    let active = true;
+    const load = async () => {
+      const u = await authService.refreshSession();
+      const all = await conversationService.getAll(u?.id);
+      if (active) {
+        setConversations(all);
+        setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filtered = conversations.filter((c) => {
@@ -113,7 +136,11 @@ export default function ConversationsPage() {
 
       {/* Conversation List */}
       <AnimatePresence>
-        {filtered.length === 0 ? (
+        {loading ? (
+          <div className="flex justify-center py-16">
+            <div className="w-7 h-7 border-2 border-[#C47D68] border-t-transparent rounded-full animate-spin" />
+          </div>
+        ) : filtered.length === 0 ? (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -123,10 +150,10 @@ export default function ConversationsPage() {
               <MessageCircle size={26} className="text-[#C47D68]" />
             </div>
             <p className="font-display text-lg font-bold text-[#18252D] mb-1">
-              No conversations match your search
+              {conversations.length === 0 ? "No conversations yet" : "No conversations match your search"}
             </p>
             <p className="text-xs text-[#6B6B6B] max-w-sm mb-6 leading-relaxed">
-              Reach out and connect with someone new — there are thousands of people online ready to share their thoughts.
+              Reach out and connect with someone new on Baatchit to start your first real-time dialogue.
             </p>
             <Link href="/app/find">
               <button className="bg-[#C47D68] text-white px-6 py-3 rounded-xl text-xs font-bold hover:bg-[#b56e5a] transition-colors shadow">
@@ -152,12 +179,18 @@ export default function ConversationsPage() {
                     >
                       {/* Avatar */}
                       <div className="relative flex-shrink-0">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={conv.participantAvatar}
-                          alt={conv.participantName}
-                          className="w-12 h-12 rounded-full object-cover ring-2 ring-[#E6E2DA] group-hover:ring-[#C47D68] transition-all"
-                        />
+                        {conv.participantAvatar ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={conv.participantAvatar}
+                            alt={conv.participantName}
+                            className="w-12 h-12 rounded-full object-cover ring-2 ring-[#E6E2DA] group-hover:ring-[#C47D68] transition-all"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-full bg-[#18252D] text-white flex items-center justify-center font-bold text-sm ring-2 ring-[#E6E2DA] group-hover:ring-[#C47D68] transition-all">
+                            {conv.participantName.slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
                         {conv.status === "active" && (
                           <div className="absolute bottom-0 right-0 w-3 h-3 bg-[#8B9E82] rounded-full border-2 border-white" />
                         )}
@@ -184,7 +217,9 @@ export default function ConversationsPage() {
                           <span>·</span>
                           <span>{conv.participantRegion}</span>
                           <span>·</span>
-                          <span className="bg-[#F7F5F0] px-1.5 py-0.2 rounded text-[#6B6B6B]">{conv.participantLanguage}</span>
+                          <span className="bg-[#F7F5F0] px-1.5 py-0.2 rounded text-[#6B6B6B]">
+                            {getLangDisplayName(conv.participantLanguage)}
+                          </span>
                         </div>
                       </div>
 
